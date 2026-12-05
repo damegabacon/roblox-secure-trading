@@ -27,11 +27,11 @@ stateDiagram-v2
     [*] --> Requested: A asks B
     Requested --> Open: B accepts (or both ask each other)
     Requested --> [*]: declined / 20 s timeout
-    Open --> Open: add / remove items or coins\n(version + 1, both un-ready)
+    Open --> Open: add / remove items or coins<br>(version + 1, both un-ready)
     Open --> BothReady: both press Ready
     BothReady --> Open: any change or un-ready
     BothReady --> Confirming: 4 s countdown passes
-    Confirming --> Swapped: both confirm the same version\nand the final re-check passes
+    Confirming --> Swapped: both confirm the same version<br>and the final re-check passes
     Confirming --> Cancelled: re-check fails
     Open --> Cancelled: cancel, player leaves, 5 min idle
     Swapped --> [*]: both inventories saved
