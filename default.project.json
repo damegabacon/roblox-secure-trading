@@ -1,0 +1,20 @@
+{
+  "name": "trading-system",
+  "tree": {
+    "$className": "DataModel",
+    "ReplicatedStorage": {
+      "TradingShared": { "$path": "src/shared" }
+    },
+    "ServerScriptService": {
+      "TradingServer": { "$path": "src/server" }
+    },
+    "ServerStorage": {
+      "UnitTest": { "$path": "tests" }
+    },
+    "StarterPlayer": {
+      "StarterPlayerScripts": {
+        "TradingClient": { "$path": "src/client" }
+      }
+    }
+  }
+}

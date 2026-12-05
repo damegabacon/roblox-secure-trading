@@ -1,0 +1,2858 @@
+<roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd" version="4"><Item class="Workspace" referent="RBX00000002"><Properties><string name="Name">Workspace</string></Properties><Item class="Part" referent="RBX00000000"><Properties><string name="Name">Baseplate</string><bool name="Anchored">true</bool><bool name="Locked">true</bool><Vector3 name="size"><X>256</X><Y>4</Y><Z>256</Z></Vector3><CoordinateFrame name="CFrame"><X>0</X><Y>-2</Y><Z>0</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame><Color3uint8 name="Color3uint8">4282007888</Color3uint8><token name="Material">272</token></Properties></Item><Item class="SpawnLocation" referent="RBX00000001"><Properties><string name="Name">SpawnLocation</string><bool name="Anchored">true</bool><bool name="Locked">true</bool><Vector3 name="size"><X>12</X><Y>1</Y><Z>12</Z></Vector3><CoordinateFrame name="CFrame"><X>0</X><Y>0.5</Y><Z>0</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame><Color3uint8 name="Color3uint8">4283339519</Color3uint8><token name="Material">272</token><bool name="Neutral">true</bool><float name="Duration">0</float></Properties></Item></Item><Item class="ReplicatedStorage" referent="RBX00000006"><Properties><string name="Name">ReplicatedStorage</string></Properties><Item class="Folder" referent="RBX00000005"><Properties><string name="Name">TradingShared</string></Properties><Item class="ModuleScript" referent="RBX00000003"><Properties><string name="Name">Items</string><ProtectedString name="Source"><![CDATA[--[[
+	Item catalog shared by server and client.
+
+	An inventory never stores these definitions, only { [uid] = itemId }. Every item a player
+	owns has its own uid, so the server can always tell which exact copy is being traded.
+]]
+
+export type Rarity = "Common" | "Uncommon" | "Rare" | "Epic" | "Legendary"
+export type ItemDef = { name: string, rarity: Rarity, tradable: boolean? }
+
+local Items = {}
+
+Items.Rarities = {
+	Common = { order = 1, color = Color3.fromRGB(158, 166, 176) },
+	Uncommon = { order = 2, color = Color3.fromRGB(88, 190, 110) },
+	Rare = { order = 3, color = Color3.fromRGB(70, 140, 235) },
+	Epic = { order = 4, color = Color3.fromRGB(170, 95, 230) },
+	Legendary = { order = 5, color = Color3.fromRGB(245, 170, 40) },
+}
+
+Items.Catalog = {
+	wooden_sword = { name = "Wooden Sword", rarity = "Common" },
+	leather_boots = { name = "Leather Boots", rarity = "Common" },
+	apple_pet = { name = "Apple Pet", rarity = "Common" },
+	iron_shield = { name = "Iron Shield", rarity = "Uncommon" },
+	frog_pet = { name = "Frog Pet", rarity = "Uncommon" },
+	ember_staff = { name = "Ember Staff", rarity = "Rare" },
+	storm_cape = { name = "Storm Cape", rarity = "Rare" },
+	crystal_fox = { name = "Crystal Fox", rarity = "Epic" },
+	void_blade = { name = "Void Blade", rarity = "Epic" },
+	golden_dragon = { name = "Golden Dragon", rarity = "Legendary" },
+	-- Account-bound: shows that the server refuses to trade it even if a client asks.
+	founders_badge = { name = "Founder's Badge", rarity = "Legendary", tradable = false },
+} :: { [string]: ItemDef }
+
+-- Weights for the starter items a new player receives in the demo.
+Items.StarterWeights = {
+	wooden_sword = 30,
+	leather_boots = 30,
+	apple_pet = 30,
+	iron_shield = 18,
+	frog_pet = 18,
+	ember_staff = 9,
+	storm_cape = 9,
+	crystal_fox = 4,
+	void_blade = 4,
+	golden_dragon = 1,
+}
+
+function Items.get(itemId: string): ItemDef?
+	return Items.Catalog[itemId]
+end
+
+function Items.isTradable(itemId: string): boolean
+	local def = Items.Catalog[itemId]
+	return def ~= nil and def.tradable ~= false
+end
+
+function Items.rarityOrder(itemId: string): number
+	local def = Items.Catalog[itemId]
+	return if def then Items.Rarities[def.rarity].order else 0
+end
+
+-- Picks a weighted random item id. `rng` is a Random object so tests can seed it.
+function Items.rollStarter(rng: Random): string
+	local total = 0
+	for _, weight in Items.StarterWeights do
+		total += weight
+	end
+	local roll = rng:NextNumber() * total
+	local ids = {}
+	for id in Items.StarterWeights do
+		table.insert(ids, id)
+	end
+	table.sort(ids) -- pairs() order isn't stable; sorting makes a seeded roll repeatable
+	for _, id in ids do
+		roll -= Items.StarterWeights[id]
+		if roll <= 0 then
+			return id
+		end
+	end
+	return ids[#ids]
+end
+
+return Items
+]]></ProtectedString></Properties></Item><Item class="ModuleScript" referent="RBX00000004"><Properties><string name="Name">TradeConfig</string><ProtectedString name="Source"><![CDATA[-- Tunable limits, shared so the client can show the same numbers the server enforces.
+return {
+	MAX_ITEMS_PER_SIDE = 8,
+	MAX_INVENTORY = 60, -- a trade that would push someone past this is refused
+	MAX_COINS = 1_000_000_000,
+	CONFIRM_DELAY = 4, -- seconds between "both ready" and confirm being allowed (anti bait-and-switch)
+	REQUEST_TIMEOUT = 20, -- seconds a trade request stays open
+	REQUEST_COOLDOWN = 3, -- seconds before the same player can be asked again
+	IDLE_TIMEOUT = 300, -- a trade with no changes for this long is cancelled
+	HISTORY_LENGTH = 20, -- trades kept in each player's history
+
+	-- Commands per player: a burst of RATE_BURST, refilling at RATE_PER_SECOND.
+	RATE_BURST = 15,
+	RATE_PER_SECOND = 6,
+
+	STARTER_COINS = 500,
+	STARTER_ITEMS = 6,
+
+	REMOTES_FOLDER = "TradingRemotes",
+
+	-- In Studio only, a server-side bot you can trade with when you're testing alone.
+	STUDIO_BOT_ID = -999,
+	STUDIO_BOT_NAME = "Test Bot",
+}
+]]></ProtectedString></Properties></Item></Item></Item><Item class="ServerScriptService" referent="RBX0000000E"><Properties><string name="Name">ServerScriptService</string></Properties><Item class="Script" referent="RBX0000000C"><Properties><string name="Name">TradingServer</string><ProtectedString name="Source"><![CDATA[--[[
+	TradingServer: wires the trading modules into the game.
+
+	Remotes (created here, in ReplicatedStorage.TradingRemotes):
+		TradeCommand  client -> server   (action: string, payload: table)
+		TradeState    server -> client   (kind: string, payload: table)
+]]
+
+local DataStoreService = game:GetService("DataStoreService")
+local HttpService = game:GetService("HttpService")
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+
+local Shared = ReplicatedStorage:WaitForChild("TradingShared")
+local Items = require(Shared.Items)
+local config = require(Shared.TradeConfig)
+local Inventory = require(script.Inventory)
+local PlayerData = require(script.PlayerData)
+local TradeService = require(script.TradeService)
+
+local AUTOSAVE_INTERVAL = 45
+local DATASTORE_NAME = "TradingDemo_v1"
+
+-- Remotes ------------------------------------------------------------------------------------
+local remotes = Instance.new("Folder")
+remotes.Name = config.REMOTES_FOLDER
+local commandRemote = Instance.new("RemoteEvent")
+commandRemote.Name = "TradeCommand"
+commandRemote.Parent = remotes
+local stateRemote = Instance.new("RemoteEvent")
+stateRemote.Name = "TradeState"
+stateRemote.Parent = remotes
+remotes.Parent = ReplicatedStorage
+
+-- Storage ------------------------------------------------------------------------------------
+-- A published game uses its DataStore. An unpublished Studio place (or one without
+-- "Enable Studio Access to API Services") can't, so it falls back to memory and says so.
+local function openStore()
+	local ok, result = pcall(function()
+		local store = DataStoreService:GetDataStore(DATASTORE_NAME)
+		store:GetAsync("availability_probe")
+		return store
+	end)
+	if ok then
+		return result, true
+	end
+	warn(("[Trading] DataStores aren't available here (%s). Using memory instead: data won't be saved."):format(tostring(result)))
+	return PlayerData.LocalStore(), false
+end
+
+local store, persistent = openStore()
+
+local function template()
+	local data = Inventory.template()
+	data.starterGranted = false
+	return data
+end
+
+local playerData = PlayerData.new({
+	store = store,
+	jobId = if game.JobId ~= "" then game.JobId else "studio-" .. HttpService:GenerateGUID(false),
+	template = template,
+})
+
+local function newUid(): string
+	return HttpService:GenerateGUID(false)
+end
+
+local rng = Random.new()
+local function grantStarterItems(data)
+	if data.starterGranted then
+		return
+	end
+	data.coins += config.STARTER_COINS
+	for _ = 1, config.STARTER_ITEMS do
+		Inventory.add(data, newUid(), Items.rollStarter(rng))
+	end
+	Inventory.add(data, newUid(), "founders_badge")
+	data.starterGranted = true
+end
+
+-- Studio test bot ------------------------------------------------------------------------------
+-- Testing alone in Studio leaves nobody to trade with, so a bot stands in. It acts only through
+-- service:handleCommand, the same checked path every real client's message takes.
+local bot, botData = nil, nil
+if RunService:IsStudio() then
+	bot = { UserId = config.STUDIO_BOT_ID, Name = "TestBot", DisplayName = config.STUDIO_BOT_NAME }
+	botData = template()
+	grantStarterItems(botData)
+end
+local botReact -- defined once the service exists
+
+-- leaderstats ----------------------------------------------------------------------------------
+local function updateLeaderstats(player: Player, data)
+	local stats = player:FindFirstChild("leaderstats")
+	if not stats then
+		stats = Instance.new("Folder")
+		stats.Name = "leaderstats"
+		local coins = Instance.new("IntValue")
+		coins.Name = "Coins"
+		coins.Parent = stats
+		local items = Instance.new("IntValue")
+		items.Name = "Items"
+		items.Parent = stats
+		stats.Parent = player
+	end
+	stats.Coins.Value = data.coins
+	stats.Items.Value = Inventory.count(data)
+end
+
+-- Trading ------------------------------------------------------------------------------------
+local service = TradeService.new({
+	config = config,
+	Items = Items,
+	getData = function(player)
+		if player == bot then
+			return botData
+		end
+		return playerData:get(player.UserId)
+	end,
+	saveNow = function(player)
+		if player == bot then
+			return
+		end
+		local ok, err = playerData:save(player.UserId, false)
+		if not ok and err ~= "not loaded" then
+			warn("[Trading] save after trade failed for", player.UserId, err)
+		end
+	end,
+	send = function(player, kind, payload)
+		if player == bot then
+			task.defer(botReact, kind, payload)
+		elseif player.Parent == Players then
+			stateRemote:FireClient(player, kind, payload)
+		end
+	end,
+	getPlayer = function(userId)
+		if bot and userId == bot.UserId then
+			return bot
+		end
+		return Players:GetPlayerByUserId(userId)
+	end,
+	now = os.clock,
+	time = os.time,
+	newId = newUid,
+	log = function(event, fields)
+		-- A live game would also send these to an analytics/logging service.
+		print("[Trading]", event, HttpService:JSONEncode(fields))
+	end,
+	onInventoryChanged = function(player, data)
+		if player ~= bot then
+			updateLeaderstats(player, data)
+		end
+	end,
+})
+
+-- The bot accepts requests, offers its best tradable item, gets ready after you do, and
+-- confirms once the countdown allows it.
+local botOffered = {} -- [tradeId] = true once the bot has put something in
+function botReact(kind, payload)
+	local function act(delay, action, args)
+		task.delay(delay, function()
+			pcall(service.handleCommand, service, bot, action, args)
+		end)
+	end
+	if kind == "request" then
+		act(1, "respond", { userId = payload.from, accept = true })
+	elseif kind == "trade" then
+		if not botOffered[payload.id] then
+			botOffered[payload.id] = true
+			for _, item in Inventory.list(botData, Items) do
+				if Items.isTradable(item.id) then
+					act(1, "setItem", { uid = item.uid, include = true })
+					break
+				end
+			end
+		end
+		if payload.theirs.ready and not payload.mine.ready then
+			act(0.8, "ready", { ready = true })
+		elseif payload.mine.ready and payload.theirs.ready and not payload.mine.confirmed and payload.confirmIn then
+			act(payload.confirmIn + 0.3, "confirm", { version = payload.version })
+		end
+	end
+end
+
+commandRemote.OnServerEvent:Connect(function(player, action, payload)
+	-- Studio-only helper for demos: more items to trade with.
+	if action == "debugGive" and RunService:IsStudio() then
+		local data = playerData:get(player.UserId)
+		if data and Inventory.count(data) + 3 <= config.MAX_INVENTORY then
+			for _ = 1, 3 do
+				Inventory.add(data, newUid(), Items.rollStarter(rng))
+			end
+			service:sendInventory(player)
+		end
+		return
+	end
+	local ok, err = pcall(service.handleCommand, service, player, action, payload)
+	if not ok then
+		warn("[Trading] command error:", tostring(action), err)
+	end
+end)
+
+-- Players ------------------------------------------------------------------------------------
+local function onPlayerAdded(player: Player)
+	local data, err = playerData:load(player.UserId)
+	if not data then
+		if player.Parent == Players then
+			player:Kick(if err == "locked"
+				then "Your data is still open on another server. Please rejoin in a minute."
+				else "Your data couldn't be loaded. Please rejoin.")
+		end
+		return
+	end
+	if player.Parent ~= Players then -- left while loading
+		playerData:save(player.UserId, true)
+		return
+	end
+	grantStarterItems(data)
+	updateLeaderstats(player, data)
+	service:playerReady(player)
+	if not persistent then
+		service:notify(player, "Studio test: data is kept in memory only and won't be saved.")
+	end
+end
+
+Players.PlayerAdded:Connect(onPlayerAdded)
+for _, player in Players:GetPlayers() do
+	task.spawn(onPlayerAdded, player)
+end
+
+Players.PlayerRemoving:Connect(function(player)
+	service:playerRemoving(player) -- cancels an open trade first, so nothing is half-offered
+	if playerData:get(player.UserId) then
+		local ok, err = playerData:save(player.UserId, true)
+		if not ok then
+			warn("[Trading] final save failed for", player.UserId, err)
+		end
+	end
+end)
+
+game:BindToClose(function()
+	local pending = 0
+	for _, player in Players:GetPlayers() do
+		service:playerRemoving(player)
+	end
+	for _, userId in playerData:loadedUserIds() do
+		pending += 1
+		task.spawn(function()
+			playerData:save(userId, true)
+			pending -= 1
+		end)
+	end
+	local deadline = os.clock() + 25
+	while pending > 0 and os.clock() < deadline do
+		task.wait(0.1)
+	end
+end)
+
+-- Loops ------------------------------------------------------------------------------------
+task.spawn(function()
+	while true do
+		task.wait(1)
+		local ok, err = pcall(service.update, service)
+		if not ok then
+			warn("[Trading] update error:", err)
+		end
+	end
+end)
+
+task.spawn(function()
+	while true do
+		task.wait(AUTOSAVE_INTERVAL)
+		for _, userId in playerData:loadedUserIds() do
+			if Players:GetPlayerByUserId(userId) then
+				task.spawn(function()
+					local ok, err = playerData:save(userId, false)
+					if not ok and err == "lost" then
+						local player = Players:GetPlayerByUserId(userId)
+						if player then
+							player:Kick("Your data was opened on another server. Please rejoin.")
+						end
+					end
+				end)
+			end
+		end
+	end
+end)
+]]></ProtectedString></Properties><Item class="ModuleScript" referent="RBX00000007"><Properties><string name="Name">Inventory</string><ProtectedString name="Source"><![CDATA[--[[
+	Pure functions over a player's saved data. No Roblox services, so it is easy to test.
+
+	Data shape:
+		{
+			version = 1,
+			coins = number,
+			items = { [uid]: itemId },
+			history = { TradeRecord },  -- newest first
+		}
+]]
+
+export type Data = {
+	version: number,
+	coins: number,
+	items: { [string]: string },
+	history: { any },
+}
+
+local Inventory = {}
+
+function Inventory.template(): Data
+	return { version = 1, coins = 0, items = {}, history = {} }
+end
+
+function Inventory.owns(data: Data, uid: string): boolean
+	return data.items[uid] ~= nil
+end
+
+function Inventory.itemId(data: Data, uid: string): string?
+	return data.items[uid]
+end
+
+function Inventory.count(data: Data): number
+	local n = 0
+	for _ in data.items do
+		n += 1
+	end
+	return n
+end
+
+function Inventory.add(data: Data, uid: string, itemId: string)
+	assert(data.items[uid] == nil, "uid already in this inventory: " .. uid)
+	data.items[uid] = itemId
+end
+
+function Inventory.remove(data: Data, uid: string): string?
+	local itemId = data.items[uid]
+	data.items[uid] = nil
+	return itemId
+end
+
+-- Items as an array for the UI: best rarity first, then by name, then uid (stable order).
+function Inventory.list(data: Data, Items): { { uid: string, id: string } }
+	local out = {}
+	for uid, id in data.items do
+		table.insert(out, { uid = uid, id = id })
+	end
+	table.sort(out, function(a, b)
+		local ra, rb = Items.rarityOrder(a.id), Items.rarityOrder(b.id)
+		if ra ~= rb then
+			return ra > rb
+		end
+		if a.id ~= b.id then
+			return a.id < b.id
+		end
+		return a.uid < b.uid
+	end)
+	return out
+end
+
+function Inventory.pushHistory(data: Data, record, limit: number)
+	table.insert(data.history, 1, record)
+	while #data.history > limit do
+		table.remove(data.history)
+	end
+end
+
+return Inventory
+]]></ProtectedString></Properties></Item><Item class="ModuleScript" referent="RBX00000008"><Properties><string name="Name">PlayerData</string><ProtectedString name="Source"><![CDATA[--[[
+	Session-locked player data.
+
+	The record saved for each player is { data = Data, lock = { jobId, time }? }.
+	- load() claims the lock. If another live server holds it, load waits and retries, then
+	  gives up so the player can be asked to rejoin. Two servers never edit the same player's
+	  data at once, which closes the classic "trade, then rejoin before the save" dupe.
+	- A lock older than lockTimeout belongs to a server that crashed and is taken over.
+	- save() only writes while this server still holds the lock. If another server took it over,
+	  this server's copy is stale and is never written back.
+	- All writes go through UpdateAsync, so each one is a read-check-write in one step.
+
+	`store` is anything with UpdateAsync(key, transform): a DataStore in a live game, or
+	PlayerData.LocalStore() in tests and in Studio places without DataStore access.
+]]
+
+local PlayerData = {}
+PlayerData.__index = PlayerData
+
+local function deepCopy(value)
+	if type(value) ~= "table" then
+		return value
+	end
+	local copy = {}
+	for k, v in value do
+		copy[k] = deepCopy(v)
+	end
+	return copy
+end
+
+function PlayerData.new(opts)
+	local self = setmetatable({}, PlayerData)
+	self.store = opts.store
+	self.jobId = assert(opts.jobId, "jobId required")
+	self.time = opts.time or os.time
+	self.wait = opts.wait or task.wait
+	self.template = opts.template
+	self.lockTimeout = opts.lockTimeout or 180
+	self.loadAttempts = opts.loadAttempts or 8
+	self.retryDelay = opts.retryDelay or 5
+	self.keyPrefix = opts.keyPrefix or "player_"
+	self.loaded = {} -- [userId] = Data
+	self.releasing = {} -- [userId] = true while the final save is running
+	return self
+end
+
+function PlayerData:key(userId: number): string
+	return self.keyPrefix .. userId
+end
+
+function PlayerData:get(userId: number)
+	return self.loaded[userId]
+end
+
+-- Returns the data, or nil and "locked" / an error message.
+function PlayerData:load(userId: number)
+	local lastError = "unknown error"
+	for attempt = 1, self.loadAttempts do
+		local outcome, claimed
+		local ok, err = pcall(function()
+			self.store:UpdateAsync(self:key(userId), function(record)
+				local now = self.time()
+				local lock = record and record.lock
+				if lock and lock.jobId ~= self.jobId and now - lock.time < self.lockTimeout then
+					outcome = "locked"
+					return nil -- returning nil cancels the write
+				end
+				outcome = "claimed"
+				claimed = {
+					data = if record and record.data then record.data else self.template(),
+					lock = { jobId = self.jobId, time = now },
+				}
+				return claimed
+			end)
+		end)
+		if ok and outcome == "claimed" then
+			local data = deepCopy(claimed.data)
+			for key, value in self.template() do -- fields added in later versions of the game
+				if data[key] == nil then
+					data[key] = value
+				end
+			end
+			self.loaded[userId] = data
+			return data
+		end
+		lastError = if ok then "locked" else tostring(err)
+		if attempt < self.loadAttempts then
+			self.wait(self.retryDelay)
+		end
+	end
+	return nil, lastError
+end
+
+-- Writes the loaded data. With release = true the lock is cleared and the data unloaded.
+-- Returns true, or false and "lost" (another server owns the lock now) / an error message.
+function PlayerData:save(userId: number, release: boolean?)
+	local data = self.loaded[userId]
+	if not data then
+		return false, "not loaded"
+	end
+	if self.releasing[userId] then
+		return false, "releasing" -- the final save is already under way
+	end
+	if release then
+		self.releasing[userId] = true
+	end
+	local lastError = "unknown error"
+	for attempt = 1, 3 do
+		local outcome
+		local snapshot = deepCopy(data)
+		local ok, err = pcall(function()
+			self.store:UpdateAsync(self:key(userId), function(record)
+				-- An ordinary save that ends up running after the final one must not write,
+				-- or it would put the lock back after the player has left.
+				if not release and (self.releasing[userId] or self.loaded[userId] ~= data) then
+					outcome = "skipped"
+					return nil
+				end
+				local lock = record and record.lock
+				if lock and lock.jobId ~= self.jobId then
+					outcome = "lost"
+					return nil
+				end
+				outcome = "saved"
+				return { data = snapshot, lock = if release then nil else { jobId = self.jobId, time = self.time() } }
+			end)
+		end)
+		if ok and outcome == "skipped" then
+			return true
+		end
+		if ok and (outcome == "saved" or outcome == "lost") then
+			if release or outcome == "lost" then
+				self.loaded[userId] = nil
+				self.releasing[userId] = nil
+			end
+			if outcome == "lost" then
+				return false, "lost"
+			end
+			return true
+		end
+		lastError = tostring(err)
+		if attempt < 3 then
+			self.wait(2 ^ attempt)
+		end
+	end
+	self.releasing[userId] = nil
+	return false, lastError
+end
+
+function PlayerData:loadedUserIds(): { number }
+	local ids = {}
+	for userId in self.loaded do
+		table.insert(ids, userId)
+	end
+	return ids
+end
+
+-- In-memory store with the same UpdateAsync contract as a DataStore (values are copied in and
+-- out, and returning nil from the transform cancels the write).
+function PlayerData.LocalStore()
+	local store = { records = {} }
+	function store:UpdateAsync(key: string, transform)
+		local current = self.records[key]
+		local new = transform(deepCopy(current))
+		if new ~= nil then
+			self.records[key] = deepCopy(new)
+		end
+		return new
+	end
+	return store
+end
+
+return PlayerData
+]]></ProtectedString></Properties></Item><Item class="ModuleScript" referent="RBX00000009"><Properties><string name="Name">RateLimiter</string><ProtectedString name="Source"><![CDATA[-- Token bucket per key (a player's UserId): `burst` actions at once, refilling at `perSecond`.
+local RateLimiter = {}
+RateLimiter.__index = RateLimiter
+
+function RateLimiter.new(burst: number, perSecond: number)
+	return setmetatable({ burst = burst, rate = perSecond, buckets = {} }, RateLimiter)
+end
+
+function RateLimiter:allow(key: any, now: number): boolean
+	local bucket = self.buckets[key]
+	if not bucket then
+		bucket = { tokens = self.burst, at = now }
+		self.buckets[key] = bucket
+	end
+	bucket.tokens = math.min(self.burst, bucket.tokens + (now - bucket.at) * self.rate)
+	bucket.at = now
+	if bucket.tokens < 1 then
+		return false
+	end
+	bucket.tokens -= 1
+	return true
+end
+
+function RateLimiter:forget(key: any)
+	self.buckets[key] = nil
+end
+
+return RateLimiter
+]]></ProtectedString></Properties></Item><Item class="ModuleScript" referent="RBX0000000A"><Properties><string name="Name">TradeService</string><ProtectedString name="Source"><![CDATA[--[[
+	Server-side trading. The client only ever asks; this module decides.
+
+	Everything a client sends arrives through handleCommand(player, action, payload), where it is
+	rate limited and type checked before any handler sees it. Exploiters can send any value of
+	any type, so nothing from the client is trusted: not uids, not amounts, not user ids.
+
+	Dependencies are passed in, so the whole service runs in unit tests with fake players,
+	fake data and a fake clock:
+		config, Items
+		getData(player) -> Data?        the player's loaded (session-locked) data
+		saveNow(player)                 save right away; called in its own thread
+		send(player, kind, payload)     message to that player's client
+		getPlayer(userId) -> player?
+		now() -> number                 a monotonic clock in seconds
+		time() -> number                wall-clock time for history records
+		newId() -> string               unique ids
+		log(event, fields)              audit log
+		onInventoryChanged(player, data)  optional
+]]
+
+local Inventory = require(script.Parent.Inventory)
+local TradeSession = require(script.Parent.TradeSession)
+local RateLimiter = require(script.Parent.RateLimiter)
+
+local MAX_UID_LENGTH = 64
+local MAX_USER_ID = 2 ^ 53 -- Studio test players have negative ids (-1, -2, ...)
+
+local TradeService = {}
+TradeService.__index = TradeService
+
+function TradeService.new(deps)
+	local self = setmetatable({}, TradeService)
+	self.deps = deps
+	self.config = deps.config
+	self.Items = deps.Items
+	self.sessions = {} -- [userId] = TradeSession
+	self.players = {} -- [sessionId] = { [userId] = player }
+	self.requests = {} -- [fromUserId] = { to = userId, expires = number }
+	self.lastAsked = {} -- ["from>to"] = time of the last request, for the cooldown
+	self.limiter = RateLimiter.new(deps.config.RATE_BURST, deps.config.RATE_PER_SECOND)
+	return self
+end
+
+-- Validation helpers ---------------------------------------------------------------------------
+
+local function isWholeNumber(value: any, min: number, max: number): boolean
+	return type(value) == "number"
+		and value == value -- NaN is the only value not equal to itself
+		and value >= min
+		and value <= max
+		and math.floor(value) == value
+end
+
+local function isUid(value: any): boolean
+	return type(value) == "string" and #value > 0 and #value <= MAX_UID_LENGTH
+end
+
+-- Messaging ------------------------------------------------------------------------------------
+
+function TradeService:notify(player, text: string)
+	self.deps.send(player, "notice", { text = text })
+end
+
+function TradeService:sendInventory(player)
+	local data = self.deps.getData(player)
+	if not data then
+		return
+	end
+	local history = {}
+	for i = 1, math.min(10, #data.history) do
+		history[i] = data.history[i]
+	end
+	self.deps.send(player, "inventory", {
+		coins = data.coins,
+		items = Inventory.list(data, self.Items),
+		history = history,
+	})
+	if self.deps.onInventoryChanged then
+		self.deps.onInventoryChanged(player, data)
+	end
+end
+
+function TradeService:snapshotFor(session, userId: number)
+	local now = self.deps.now()
+	local players = self.players[session.id]
+	local function side(id: number)
+		local offer = session:offerOf(id)
+		local data = self.deps.getData(players[id])
+		local items = {}
+		for _, uid in offer.order do
+			table.insert(items, { uid = uid, id = data and Inventory.itemId(data, uid) or "?" })
+		end
+		return { items = items, coins = offer.coins, ready = session.ready[id], confirmed = session.confirmed[id] }
+	end
+	local partnerId = session:other(userId)
+	local partner = players[partnerId]
+	return {
+		id = session.id,
+		version = session.version,
+		partner = { userId = partnerId, name = partner.DisplayName or partner.Name },
+		mine = side(userId),
+		theirs = side(partnerId),
+		confirmIn = session:confirmIn(now),
+		confirmDelay = self.config.CONFIRM_DELAY,
+	}
+end
+
+function TradeService:broadcast(session)
+	for userId, player in self.players[session.id] do
+		self.deps.send(player, "trade", self:snapshotFor(session, userId))
+	end
+end
+
+-- Session lifecycle ----------------------------------------------------------------------------
+
+function TradeService:isTrading(userId: number): boolean
+	return self.sessions[userId] ~= nil
+end
+
+-- Other systems (selling, deleting, equipping a consumable...) should refuse to touch an item
+-- while it is offered in a trade. The final swap re-checks ownership either way.
+function TradeService:isLocked(userId: number, uid: string): boolean
+	local session = self.sessions[userId]
+	return session ~= nil and session:offerOf(userId).items[uid] == true
+end
+
+function TradeService:clearRequestsInvolving(userId: number)
+	for from, request in self.requests do
+		if from == userId or request.to == userId then
+			self.requests[from] = nil
+		end
+	end
+end
+
+function TradeService:open(playerA, playerB)
+	local session = TradeSession.new(self.deps.newId(), playerA.UserId, playerB.UserId, self.deps.now(), self.config)
+	self.sessions[playerA.UserId] = session
+	self.sessions[playerB.UserId] = session
+	self.players[session.id] = { [playerA.UserId] = playerA, [playerB.UserId] = playerB }
+	self:clearRequestsInvolving(playerA.UserId)
+	self:clearRequestsInvolving(playerB.UserId)
+	self.deps.log("trade_opened", { trade = session.id, a = playerA.UserId, b = playerB.UserId })
+	self:broadcast(session)
+	return session
+end
+
+function TradeService:close(session, status: string, reason: string?)
+	session.status = status
+	local players = self.players[session.id] or {}
+	for userId in players do
+		if self.sessions[userId] == session then
+			self.sessions[userId] = nil
+		end
+	end
+	self.players[session.id] = nil
+	for _, player in players do
+		self.deps.send(player, "tradeClosed", { id = session.id, status = status, reason = reason })
+	end
+end
+
+function TradeService:cancel(session, reason: string)
+	if session.status ~= "open" then
+		return
+	end
+	self.deps.log("trade_cancelled", { trade = session.id, reason = reason })
+	self:close(session, "cancelled", reason)
+end
+
+-- Checks an offer against the giver's data right now. Returns a problem or nil.
+function TradeService:offerProblem(data, offer): string?
+	for _, uid in offer.order do
+		local itemId = Inventory.itemId(data, uid)
+		if not itemId then
+			return "an offered item is no longer in its owner's inventory"
+		end
+		if not self.Items.isTradable(itemId) then
+			return "an offered item can't be traded"
+		end
+	end
+	if not isWholeNumber(offer.coins, 0, self.config.MAX_COINS) or offer.coins > data.coins then
+		return "a player doesn't have the coins they offered"
+	end
+	return nil
+end
+
+-- The swap. Everything is checked first; then both inventories change with no yield in
+-- between, so no other command, save or player leaving can run in the middle of it.
+function TradeService:commit(session)
+	local a, b = session.users[1], session.users[2]
+	local players = self.players[session.id]
+	local playerA, playerB = players[a], players[b]
+	local dataA, dataB = self.deps.getData(playerA), self.deps.getData(playerB)
+	if not (dataA and dataB) then
+		return self:cancel(session, "Trade failed: a player's data isn't available.")
+	end
+	local offerA, offerB = session:offerOf(a), session:offerOf(b)
+
+	local problem = self:offerProblem(dataA, offerA) or self:offerProblem(dataB, offerB)
+	if not problem then
+		for _, uid in offerA.order do
+			if Inventory.owns(dataB, uid) then
+				problem = "an item exists in both inventories"
+			end
+		end
+		for _, uid in offerB.order do
+			if Inventory.owns(dataA, uid) then
+				problem = "an item exists in both inventories"
+			end
+		end
+	end
+	if not problem then
+		local max = self.config.MAX_INVENTORY
+		if Inventory.count(dataA) - #offerA.order + #offerB.order > max
+			or Inventory.count(dataB) - #offerB.order + #offerA.order > max then
+			problem = ("an inventory would go over %d items"):format(max)
+		end
+	end
+	if problem then
+		self.deps.log("trade_rejected", { trade = session.id, problem = problem })
+		return self:cancel(session, "Trade cancelled: " .. problem .. ".")
+	end
+
+	-- Point of no return. No yields from here until both inventories are updated.
+	local gaveA, gaveB = {}, {}
+	for _, uid in offerA.order do
+		local itemId = Inventory.remove(dataA, uid) :: string
+		Inventory.add(dataB, uid, itemId)
+		table.insert(gaveA, itemId)
+	end
+	for _, uid in offerB.order do
+		local itemId = Inventory.remove(dataB, uid) :: string
+		Inventory.add(dataA, uid, itemId)
+		table.insert(gaveB, itemId)
+	end
+	dataA.coins += offerB.coins - offerA.coins
+	dataB.coins += offerA.coins - offerB.coins
+
+	local at = self.deps.time()
+	local limit = self.config.HISTORY_LENGTH
+	Inventory.pushHistory(dataA, {
+		trade = session.id, at = at, partner = playerB.Name, partnerId = b,
+		gave = gaveA, got = gaveB, coinsGave = offerA.coins, coinsGot = offerB.coins,
+	}, limit)
+	Inventory.pushHistory(dataB, {
+		trade = session.id, at = at, partner = playerA.Name, partnerId = a,
+		gave = gaveB, got = gaveA, coinsGave = offerB.coins, coinsGot = offerA.coins,
+	}, limit)
+	-- Swap done.
+
+	self.deps.log("trade_completed", {
+		trade = session.id, a = a, b = b,
+		aGave = offerA.order, bGave = offerB.order, aCoins = offerA.coins, bCoins = offerB.coins,
+	})
+	self:close(session, "completed")
+	self:sendInventory(playerA)
+	self:sendInventory(playerB)
+	-- Save both straight away, so a server crash can only lose the trade, not half of it
+	-- (see the README for the remaining edge case and how a ledger would close it).
+	task.spawn(self.deps.saveNow, playerA)
+	task.spawn(self.deps.saveNow, playerB)
+end
+
+-- Commands from clients --------------------------------------------------------------------------
+
+local Commands = {}
+
+function Commands.sync(self, player)
+	self:sendInventory(player)
+	local session = self.sessions[player.UserId]
+	if session then
+		self.deps.send(player, "trade", self:snapshotFor(session, player.UserId))
+	end
+end
+
+function Commands.request(self, player, payload)
+	local targetId = payload.userId
+	if not isWholeNumber(targetId, -MAX_USER_ID, MAX_USER_ID) or targetId == player.UserId then
+		return self:notify(player, "You can't trade with that player.")
+	end
+	local target = self.deps.getPlayer(targetId)
+	if not target or not self.deps.getData(target) then
+		return self:notify(player, "That player isn't available.")
+	end
+	if self:isTrading(player.UserId) then
+		return self:notify(player, "Finish your current trade first.")
+	end
+	if self:isTrading(targetId) then
+		return self:notify(player, target.DisplayName .. " is already trading.")
+	end
+	local now = self.deps.now()
+	-- They already asked us: treat our request as accepting theirs.
+	local theirs = self.requests[targetId]
+	if theirs and theirs.to == player.UserId and theirs.expires > now then
+		self:open(target, player)
+		return
+	end
+	local key = player.UserId .. ">" .. targetId
+	if self.lastAsked[key] and now - self.lastAsked[key] < self.config.REQUEST_COOLDOWN then
+		return self:notify(player, "Wait a moment before asking again.")
+	end
+	self.lastAsked[key] = now
+	self.requests[player.UserId] = { to = targetId, expires = now + self.config.REQUEST_TIMEOUT }
+	self.deps.send(target, "request", {
+		from = player.UserId, name = player.DisplayName, expiresIn = self.config.REQUEST_TIMEOUT,
+	})
+	self:notify(player, "Trade request sent to " .. target.DisplayName .. ".")
+end
+
+function Commands.respond(self, player, payload)
+	local fromId = payload.userId
+	if not isWholeNumber(fromId, -MAX_USER_ID, MAX_USER_ID) then
+		return
+	end
+	local request = self.requests[fromId]
+	if not request or request.to ~= player.UserId or request.expires <= self.deps.now() then
+		return self:notify(player, "That trade request has expired.")
+	end
+	self.requests[fromId] = nil
+	local requester = self.deps.getPlayer(fromId)
+	if not requester then
+		return self:notify(player, "That player has left.")
+	end
+	if payload.accept ~= true then
+		return self:notify(requester, player.DisplayName .. " declined your trade request.")
+	end
+	if self:isTrading(fromId) or self:isTrading(player.UserId) then
+		return self:notify(player, "One of you is already in a trade.")
+	end
+	self:open(requester, player)
+end
+
+function Commands.setItem(self, player, payload, session)
+	local uid, include = payload.uid, payload.include
+	if not isUid(uid) or type(include) ~= "boolean" then
+		return
+	end
+	if include then
+		local data = self.deps.getData(player)
+		local itemId = Inventory.itemId(data, uid)
+		if not itemId then
+			return self:notify(player, "You don't own that item.")
+		end
+		if not self.Items.isTradable(itemId) then
+			return self:notify(player, "That item can't be traded.")
+		end
+	end
+	local ok, err = session:setItem(player.UserId, uid, include, self.deps.now())
+	if not ok then
+		return self:notify(player, err)
+	end
+	self:broadcast(session)
+end
+
+function Commands.setCoins(self, player, payload, session)
+	local amount = payload.amount
+	if not isWholeNumber(amount, 0, self.config.MAX_COINS) then
+		return self:notify(player, "Enter a whole number of coins.")
+	end
+	if amount > self.deps.getData(player).coins then
+		return self:notify(player, "You don't have that many coins.")
+	end
+	local ok, err = session:setCoins(player.UserId, amount, self.deps.now())
+	if not ok then
+		return self:notify(player, err)
+	end
+	self:broadcast(session)
+end
+
+function Commands.ready(self, player, payload, session)
+	if type(payload.ready) ~= "boolean" then
+		return
+	end
+	local ok, err = session:setReady(player.UserId, payload.ready, self.deps.now())
+	if not ok then
+		return self:notify(player, err)
+	end
+	self:broadcast(session)
+end
+
+function Commands.confirm(self, player, payload, session)
+	if not isWholeNumber(payload.version, 1, math.huge) then
+		return
+	end
+	local ok, err, complete = session:confirm(player.UserId, payload.version, self.deps.now())
+	if not ok then
+		self:notify(player, err)
+		return self:broadcast(session) -- resend the current state so the client catches up
+	end
+	if complete then
+		self:commit(session)
+	else
+		self:broadcast(session)
+	end
+end
+
+function Commands.cancel(self, player, _payload, session)
+	self:cancel(session, player.DisplayName .. " cancelled the trade.")
+end
+
+-- Commands that need an open trade get it as a fourth argument.
+local NEEDS_SESSION = { setItem = true, setCoins = true, ready = true, confirm = true, cancel = true }
+
+function TradeService:handleCommand(player, action: any, payload: any)
+	local handler = type(action) == "string" and Commands[action]
+	if not handler then
+		return
+	end
+	if not self.limiter:allow(player.UserId, self.deps.now()) then
+		return -- a real client never sends this fast; drop it
+	end
+	if not self.deps.getData(player) then
+		return self:notify(player, "Your data is still loading.")
+	end
+	if type(payload) ~= "table" then
+		payload = {}
+	end
+	local session = self.sessions[player.UserId]
+	if NEEDS_SESSION[action] then
+		if not session then
+			return self:notify(player, "You're not in a trade.")
+		end
+		return handler(self, player, payload, session)
+	end
+	return handler(self, player, payload)
+end
+
+-- Called by the game -----------------------------------------------------------------------------
+
+function TradeService:playerReady(player)
+	self:sendInventory(player)
+end
+
+function TradeService:playerRemoving(player)
+	local session = self.sessions[player.UserId]
+	if session then
+		self:cancel(session, player.DisplayName .. " left the game.")
+	end
+	self:clearRequestsInvolving(player.UserId)
+	self.limiter:forget(player.UserId)
+	local asker, asked = player.UserId .. ">", ">" .. player.UserId
+	for key in self.lastAsked do
+		-- plain comparisons: a "-" in a negative id would be a pattern character for find()
+		if key:sub(1, #asker) == asker or key:sub(-#asked) == asked then
+			self.lastAsked[key] = nil
+		end
+	end
+end
+
+-- Expires old requests and idle trades. Call about once a second.
+function TradeService:update()
+	local now = self.deps.now()
+	for from, request in self.requests do
+		if request.expires <= now then
+			self.requests[from] = nil
+			local requester = self.deps.getPlayer(from)
+			if requester then
+				self:notify(requester, "Your trade request wasn't answered.")
+			end
+		end
+	end
+	local seen = {}
+	for _, session in self.sessions do
+		if not seen[session] then
+			seen[session] = true
+			if session:isIdle(now) then
+				self:cancel(session, "The trade was cancelled after a long time without changes.")
+			end
+		end
+	end
+end
+
+return TradeService
+]]></ProtectedString></Properties></Item><Item class="ModuleScript" referent="RBX0000000B"><Properties><string name="Name">TradeSession</string><ProtectedString name="Source"><![CDATA[--[[
+	One trade between two players, as a state machine. Pure Luau: the clock is passed in.
+
+	Rules that stop the usual scams:
+	- Any change to either offer bumps `version` and clears both players' Ready and Confirm.
+	- Confirm is only accepted once both are Ready, after CONFIRM_DELAY seconds, and only for
+	  the exact `version` the player was looking at. Swapping an item at the last second
+	  therefore can't slip through: the other player's confirm would name an old version.
+	- The trade completes when both have confirmed. The caller (TradeService) then checks
+	  ownership again and swaps the items.
+]]
+
+export type Offer = { items: { [string]: boolean }, order: { string }, coins: number }
+
+local TradeSession = {}
+TradeSession.__index = TradeSession
+
+function TradeSession.new(id: string, userA: number, userB: number, now: number, config)
+	assert(userA ~= userB, "a player can't trade with themselves")
+	local self = setmetatable({}, TradeSession)
+	self.id = id
+	self.users = { userA, userB }
+	self.offers = {
+		[userA] = { items = {}, order = {}, coins = 0 },
+		[userB] = { items = {}, order = {}, coins = 0 },
+	}
+	self.ready = { [userA] = false, [userB] = false }
+	self.confirmed = { [userA] = false, [userB] = false }
+	self.version = 1
+	self.readyAt = nil :: number?
+	self.lastChange = now
+	self.status = "open" -- "open" | "completed" | "cancelled"
+	self.config = config
+	return self
+end
+
+function TradeSession:other(userId: number): number
+	return if self.users[1] == userId then self.users[2] else self.users[1]
+end
+
+function TradeSession:offerOf(userId: number): Offer
+	return self.offers[userId]
+end
+
+local function offersChanged(self, now: number)
+	self.version += 1
+	self.lastChange = now
+	for userId in self.ready do
+		self.ready[userId] = false
+		self.confirmed[userId] = false
+	end
+	self.readyAt = nil
+end
+
+local function isEmpty(offer: Offer): boolean
+	return #offer.order == 0 and offer.coins == 0
+end
+
+function TradeSession:setItem(userId: number, uid: string, include: boolean, now: number): (boolean, string?)
+	if self.status ~= "open" then
+		return false, "This trade has ended."
+	end
+	local offer = self.offers[userId]
+	if include then
+		if offer.items[uid] then
+			return true -- already offered: nothing changes
+		end
+		if #offer.order >= self.config.MAX_ITEMS_PER_SIDE then
+			return false, ("You can offer up to %d items."):format(self.config.MAX_ITEMS_PER_SIDE)
+		end
+		offer.items[uid] = true
+		table.insert(offer.order, uid)
+	else
+		if not offer.items[uid] then
+			return true
+		end
+		offer.items[uid] = nil
+		table.remove(offer.order, table.find(offer.order, uid))
+	end
+	offersChanged(self, now)
+	return true
+end
+
+-- `amount` must already be validated (a whole number in range, not more than the player has).
+function TradeSession:setCoins(userId: number, amount: number, now: number): (boolean, string?)
+	if self.status ~= "open" then
+		return false, "This trade has ended."
+	end
+	local offer = self.offers[userId]
+	if offer.coins == amount then
+		return true
+	end
+	offer.coins = amount
+	offersChanged(self, now)
+	return true
+end
+
+function TradeSession:setReady(userId: number, ready: boolean, now: number): (boolean, string?)
+	if self.status ~= "open" then
+		return false, "This trade has ended."
+	end
+	if self.ready[userId] == ready then
+		return true
+	end
+	if ready and isEmpty(self.offers[self.users[1]]) and isEmpty(self.offers[self.users[2]]) then
+		return false, "Add something to the trade first."
+	end
+	self.ready[userId] = ready
+	self.lastChange = now
+	if ready and self.ready[self:other(userId)] then
+		self.readyAt = now
+	else
+		self.readyAt = nil
+		for id in self.confirmed do
+			self.confirmed[id] = false
+		end
+	end
+	return true
+end
+
+-- Seconds until confirming is allowed, or nil if the players aren't both ready.
+function TradeSession:confirmIn(now: number): number?
+	if not self.readyAt then
+		return nil
+	end
+	return math.max(0, self.readyAt + self.config.CONFIRM_DELAY - now)
+end
+
+-- Returns ok, error message, and whether both players have now confirmed.
+function TradeSession:confirm(userId: number, version: number, now: number): (boolean, string?, boolean)
+	if self.status ~= "open" then
+		return false, "This trade has ended.", false
+	end
+	if not self.readyAt then
+		return false, "Both players need to be ready first.", false
+	end
+	if version ~= self.version then
+		return false, "The offer changed. Check it again before confirming.", false
+	end
+	if (self:confirmIn(now) :: number) > 0 then
+		return false, "Wait for the countdown to finish.", false
+	end
+	self.confirmed[userId] = true
+	return true, nil, self.confirmed[self:other(userId)] == true
+end
+
+function TradeSession:isIdle(now: number): boolean
+	return now - self.lastChange >= self.config.IDLE_TIMEOUT
+end
+
+return TradeSession
+]]></ProtectedString></Properties></Item></Item><Item class="Script" referent="RBX0000000D"><Properties><string name="Name">RunTests</string><ProtectedString name="Source"><![CDATA[-- Enable this Script and press Play to run the unit tests (results in Output).
+require(game:GetService("ServerStorage").UnitTest.RunUnitTest)()
+]]></ProtectedString><bool name="Disabled">true</bool></Properties></Item></Item><Item class="ServerStorage" referent="RBX00000015"><Properties><string name="Name">ServerStorage</string></Properties><Item class="Folder" referent="RBX00000014"><Properties><string name="Name">UnitTest</string></Properties><Item class="ModuleScript" referent="RBX0000000F"><Properties><string name="Name">RunUnitTest</string><ProtectedString name="Source"><![CDATA[-- RunUnitTest: discovers and runs unit test cases under ServerStorage.UnitTest.Cases.
+-- Each case module returns: function(t) ... end, using t.test(name, fn) and t.expect.
+-- Usage (server, during Play): require(ServerStorage.UnitTest.RunUnitTest)(filter, timeout)
+--   filter   optional string; runs only case modules whose name contains it
+--   timeout  optional seconds per case (default 5)
+local ServerStorage = game:GetService("ServerStorage")
+
+local function fmt(v)
+	if type(v) == "string" then
+		return string.format("%q", v)
+	end
+	return tostring(v)
+end
+
+local expect = {}
+function expect.equal(actual, expected)
+	if actual ~= expected then
+		error(string.format("expected %s, got %s", fmt(expected), fmt(actual)), 2)
+	end
+end
+function expect.truthy(value)
+	if not value then
+		error(string.format("expected truthy, got %s", fmt(value)), 2)
+	end
+end
+function expect.falsy(value)
+	if value then
+		error(string.format("expected falsy, got %s", fmt(value)), 2)
+	end
+end
+function expect.near(actual, expected, tolerance)
+	tolerance = tolerance or 1e-6
+	if type(actual) ~= "number" or math.abs(actual - expected) > tolerance then
+		error(string.format("expected %s within %s of %s", fmt(actual), fmt(tolerance), fmt(expected)), 2)
+	end
+end
+function expect.throws(fn)
+	local ok, err = pcall(fn)
+	if ok then
+		error("expected the function to throw, but it returned normally", 2)
+	end
+	return err
+end
+function expect.deepEqual(actual, expected)
+	local function eq(a, b)
+		if a == b then
+			return true
+		end
+		if type(a) ~= "table" or type(b) ~= "table" then
+			return false
+		end
+		for k, v in pairs(a) do
+			if not eq(v, b[k]) then
+				return false
+			end
+		end
+		for k in pairs(b) do
+			if a[k] == nil then
+				return false
+			end
+		end
+		return true
+	end
+	if not eq(actual, expected) then
+		error("tables are not deeply equal", 2)
+	end
+end
+
+-- Runs one test with a yield-based timeout (a case that never yields can't be preempted).
+local function runOne(fn, timeout)
+	local done, ok, err = false, false, nil
+	local cpuStart = os.clock()
+	task.spawn(function()
+		ok, err = pcall(fn)
+		done = true
+	end)
+	local waited = 0
+	while not done and waited < timeout do
+		waited += task.wait()
+	end
+	local elapsed = waited > 0 and waited or (os.clock() - cpuStart)
+	if not done then
+		return "timeout", elapsed, string.format("exceeded %.1fs", timeout)
+	elseif ok then
+		return "pass", elapsed, nil
+	else
+		return "fail", elapsed, tostring(err)
+	end
+end
+
+return function(filter, timeout)
+	timeout = timeout or 5
+	local totals = { run = 0, passed = 0, failed = 0, failures = {} }
+	local sessionStart = os.clock()
+
+	for _, module in ipairs(ServerStorage.UnitTest.Cases:GetDescendants()) do
+		if module:IsA("ModuleScript") and (filter == nil or string.find(module.Name, filter, 1, true)) then
+			local okRequire, caseFn = pcall(require, module)
+			if not okRequire or type(caseFn) ~= "function" then
+				totals.run += 1
+				totals.failed += 1
+				local msg = string.format("%s | case did not return a function: %s", module.Name, tostring(caseFn))
+				table.insert(totals.failures, msg)
+				warn("[FAIL] " .. msg)
+			else
+				local t = { expect = expect }
+				function t.test(name, fn)
+					totals.run += 1
+					local status, elapsed, message = runOne(fn, timeout)
+					if status == "pass" then
+						totals.passed += 1
+						print(string.format("[PASS] %s > %s (%.3fs)", module.Name, name, elapsed))
+					else
+						totals.failed += 1
+						local msg = string.format("%s > %s | %s", module.Name, name, message)
+						table.insert(totals.failures, msg)
+						warn(string.format("[%s] %s", string.upper(status), msg))
+					end
+				end
+				local okRun, runErr = pcall(caseFn, t)
+				if not okRun then
+					totals.run += 1
+					totals.failed += 1
+					local msg = string.format("%s | error while building cases: %s", module.Name, tostring(runErr))
+					table.insert(totals.failures, msg)
+					warn("[FAIL] " .. msg)
+				end
+			end
+		end
+	end
+
+	print(string.format("[SUMMARY] %d run, %d passed, %d failed, %.3fs", totals.run, totals.passed, totals.failed, os.clock() - sessionStart))
+	return totals
+end
+]]></ProtectedString></Properties></Item><Item class="Folder" referent="RBX00000013"><Properties><string name="Name">Cases</string></Properties><Item class="ModuleScript" referent="RBX00000010"><Properties><string name="Name">PlayerData_Test</string><ProtectedString name="Source"><![CDATA[-- Tests for ServerScriptService.TradingServer.PlayerData: session locking and safe saving.
+-- Two PlayerData objects with different job ids sharing one store stand in for two servers.
+return function(t)
+	local PlayerData = require(game:GetService("ServerScriptService").TradingServer.PlayerData)
+	local expect = t.expect
+
+	local function template()
+		return { version = 1, coins = 0, items = {}, history = {} }
+	end
+
+	local function makeServers()
+		local env = { clock = 1000, store = PlayerData.LocalStore() }
+		local function server(jobId)
+			return PlayerData.new({
+				store = env.store,
+				jobId = jobId,
+				template = template,
+				time = function() return env.clock end,
+				wait = function() end,
+				lockTimeout = 180,
+				loadAttempts = 2,
+			})
+		end
+		env.a, env.b = server("server-A"), server("server-B")
+		return env
+	end
+
+	-- A new player gets the template, and the record is locked to the loading server.
+	t.test("load creates data and claims the lock", function()
+		local env = makeServers()
+		local data = env.a:load(7)
+		expect.equal(data.coins, 0)
+		expect.equal(env.store.records.player_7.lock.jobId, "server-A")
+	end)
+
+	-- While one server holds the data, another can't load it.
+	t.test("a second server can't load locked data", function()
+		local env = makeServers()
+		env.a:load(7)
+		local data, err = env.b:load(7)
+		expect.equal(data, nil)
+		expect.equal(err, "locked")
+	end)
+
+	-- Releasing saves the latest data and lets the next server load it.
+	t.test("release hands the data to the next server", function()
+		local env = makeServers()
+		local data = env.a:load(7)
+		data.coins = 250
+		expect.truthy(env.a:save(7, true))
+		expect.equal(env.a:get(7), nil)
+		expect.equal(env.store.records.player_7.lock, nil)
+		local loaded = env.b:load(7)
+		expect.equal(loaded.coins, 250)
+	end)
+
+	-- A lock left by a crashed server is taken over once it is older than lockTimeout.
+	t.test("a stale lock is taken over", function()
+		local env = makeServers()
+		env.a:load(7)
+		env.clock += 181
+		local data = env.b:load(7)
+		expect.truthy(data)
+		expect.equal(env.store.records.player_7.lock.jobId, "server-B")
+	end)
+
+	-- A server whose lock was taken over can never write its stale copy back.
+	t.test("a server that lost the lock can't overwrite", function()
+		local env = makeServers()
+		local stale = env.a:load(7)
+		env.clock += 181
+		local fresh = env.b:load(7)
+		fresh.coins = 999
+		env.b:save(7, false)
+		stale.coins = 1 -- old server still thinks it owns the player
+		local ok, err = env.a:save(7, false)
+		expect.falsy(ok)
+		expect.equal(err, "lost")
+		expect.equal(env.store.records.player_7.data.coins, 999)
+		expect.equal(env.a:get(7), nil)
+	end)
+
+	-- An ordinary save that runs after the final save must not lock the data again.
+	t.test("a late ordinary save doesn't relock released data", function()
+		local env = makeServers()
+		env.a:load(7)
+		local realUpdate = env.store.UpdateAsync
+		local raced = false
+		env.store.UpdateAsync = function(store, key, transform)
+			if not raced then
+				raced = true
+				env.a:save(7, true) -- the player leaves while this save is in flight
+			end
+			return realUpdate(store, key, transform)
+		end
+		expect.truthy(env.a:save(7, false))
+		expect.equal(env.store.records.player_7.lock, nil)
+		expect.truthy(env.b:load(7))
+	end)
+
+	-- Fields added to the template later are filled in for existing players.
+	t.test("fills in new template fields", function()
+		local env = makeServers()
+		env.store.records.player_7 = { data = { version = 1, coins = 5, items = {} } }
+		local data = env.a:load(7)
+		expect.equal(data.coins, 5)
+		expect.equal(type(data.history), "table")
+	end)
+
+	-- A store that keeps failing makes load return nil and the error.
+	t.test("load reports store errors", function()
+		local env = makeServers()
+		env.store.UpdateAsync = function()
+			error("DataStore request was rejected")
+		end
+		local data, err = env.a:load(7)
+		expect.equal(data, nil)
+		expect.truthy(string.find(err, "rejected", 1, true))
+	end)
+
+	-- Saving twice in a row after release is a no-op, not an error.
+	t.test("saving unloaded data is refused", function()
+		local env = makeServers()
+		env.a:load(7)
+		env.a:save(7, true)
+		local ok, err = env.a:save(7, false)
+		expect.falsy(ok)
+		expect.equal(err, "not loaded")
+	end)
+end
+]]></ProtectedString></Properties></Item><Item class="ModuleScript" referent="RBX00000011"><Properties><string name="Name">TradeService_Test</string><ProtectedString name="Source"><![CDATA[-- Tests for ServerScriptService.TradingServer.TradeService, with fake players, data and clock.
+-- Covers the full trade, every rule a client could try to break, and leaving mid-trade.
+return function(t)
+	local ReplicatedStorage = game:GetService("ReplicatedStorage")
+	local ServerScriptService = game:GetService("ServerScriptService")
+	local Items = require(ReplicatedStorage.TradingShared.Items)
+	local config = require(ReplicatedStorage.TradingShared.TradeConfig)
+	local server = ServerScriptService.TradingServer
+	local TradeService = require(server.TradeService)
+	local Inventory = require(server.Inventory)
+	local expect = t.expect
+
+	local function makeWorld()
+		local world = { sent = {}, saves = {}, logs = {}, players = {}, data = {}, clock = 0 }
+		local nextId = 0
+		world.service = TradeService.new({
+			config = config,
+			Items = Items,
+			getData = function(p) return world.data[p.UserId] end,
+			saveNow = function(p) table.insert(world.saves, p.UserId) end,
+			send = function(p, kind, payload)
+				table.insert(world.sent, { to = p.UserId, kind = kind, payload = payload })
+			end,
+			getPlayer = function(userId) return world.players[userId] end,
+			now = function() return world.clock end,
+			time = function() return 1_700_000_000 end,
+			newId = function()
+				nextId += 1
+				return "trade" .. nextId
+			end,
+			log = function(event) table.insert(world.logs, event) end,
+		})
+		function world.addPlayer(userId, name, items, coins)
+			local player = { UserId = userId, Name = name, DisplayName = name }
+			local data = Inventory.template()
+			data.coins = coins or 0
+			for uid, itemId in items or {} do
+				data.items[uid] = itemId
+			end
+			world.players[userId] = player
+			world.data[userId] = data
+			return player
+		end
+		-- Each command moves the clock a little, like a person clicking.
+		function world.cmd(player, action, payload)
+			world.clock += 0.25
+			world.service:handleCommand(player, action, payload)
+		end
+		function world.session(player)
+			return world.service.sessions[player.UserId]
+		end
+		function world.lastNotice(player)
+			for i = #world.sent, 1, -1 do
+				local msg = world.sent[i]
+				if msg.to == player.UserId and msg.kind == "notice" then
+					return msg.payload.text
+				end
+			end
+			return nil
+		end
+		function world.lastOf(player, kind)
+			for i = #world.sent, 1, -1 do
+				local msg = world.sent[i]
+				if msg.to == player.UserId and msg.kind == kind then
+					return msg.payload
+				end
+			end
+			return nil
+		end
+		function world.open(a, b)
+			world.cmd(a, "request", { userId = b.UserId })
+			world.cmd(b, "respond", { userId = a.UserId, accept = true })
+			return world.session(a)
+		end
+		function world.readyAndConfirm(a, b)
+			world.cmd(a, "ready", { ready = true })
+			world.cmd(b, "ready", { ready = true })
+			world.clock += config.CONFIRM_DELAY
+			local version = world.session(a).version
+			world.cmd(a, "confirm", { version = version })
+			world.cmd(b, "confirm", { version = version })
+		end
+		return world
+	end
+
+	local function twoTraders()
+		local world = makeWorld()
+		local alice = world.addPlayer(1, "Alice", { a1 = "golden_dragon", a2 = "wooden_sword", a3 = "founders_badge" }, 500)
+		local bob = world.addPlayer(2, "Bob", { b1 = "crystal_fox", b2 = "frog_pet" }, 100)
+		return world, alice, bob
+	end
+
+	-- A full trade moves the offered items and coins both ways, records history and saves both.
+	t.test("completes a trade in both directions", function()
+		local world, alice, bob = twoTraders()
+		world.open(alice, bob)
+		world.cmd(alice, "setItem", { uid = "a1", include = true })
+		world.cmd(alice, "setCoins", { amount = 50 })
+		world.cmd(bob, "setItem", { uid = "b1", include = true })
+		world.cmd(bob, "setItem", { uid = "b2", include = true })
+		world.readyAndConfirm(alice, bob)
+
+		local da, db = world.data[1], world.data[2]
+		expect.equal(da.items.a1, nil)
+		expect.equal(db.items.a1, "golden_dragon")
+		expect.equal(da.items.b1, "crystal_fox")
+		expect.equal(da.items.b2, "frog_pet")
+		expect.equal(da.coins, 450)
+		expect.equal(db.coins, 150)
+		expect.equal(Inventory.count(da) + Inventory.count(db), 5)
+		expect.equal(da.history[1].partner, "Bob")
+		expect.equal(#db.history[1].got, 1)
+		expect.equal(#world.saves, 2)
+		expect.equal(world.session(alice), nil)
+		expect.equal(world.lastOf(bob, "tradeClosed").status, "completed")
+	end)
+
+	-- A client can't offer an item it doesn't own, such as the other player's uid.
+	t.test("refuses to offer an item the player doesn't own", function()
+		local world, alice, bob = twoTraders()
+		local session = world.open(alice, bob)
+		world.cmd(alice, "setItem", { uid = "b1", include = true })
+		world.cmd(alice, "setItem", { uid = "does-not-exist", include = true })
+		expect.equal(#session:offerOf(1).order, 0)
+		expect.equal(world.lastNotice(alice), "You don't own that item.")
+	end)
+
+	-- Account-bound items stay put even if a modified client asks to trade them.
+	t.test("refuses to offer an untradable item", function()
+		local world, alice, bob = twoTraders()
+		local session = world.open(alice, bob)
+		world.cmd(alice, "setItem", { uid = "a3", include = true })
+		expect.equal(#session:offerOf(1).order, 0)
+		expect.equal(world.lastNotice(alice), "That item can't be traded.")
+	end)
+
+	-- Negative, fractional, NaN, infinite, text and too-large amounts are all refused.
+	t.test("refuses invalid coin amounts", function()
+		local world, alice, bob = twoTraders()
+		local session = world.open(alice, bob)
+		for _, amount in { -5, 0.5, 0 / 0, math.huge, -math.huge, "100", 501, 2 ^ 60 } do
+			world.cmd(alice, "setCoins", { amount = amount })
+		end
+		expect.equal(session:offerOf(1).coins, 0)
+		world.cmd(alice, "setCoins", { amount = 500 })
+		expect.equal(session:offerOf(1).coins, 500)
+	end)
+
+	-- Malformed messages are ignored without raising errors.
+	t.test("ignores malformed commands", function()
+		local world, alice, bob = twoTraders()
+		world.open(alice, bob)
+		local junk = {
+			{ nil, nil }, { 123, {} }, { "setItem", "text" }, { "setItem", { uid = {}, include = true } },
+			{ "setItem", { uid = string.rep("x", 5000), include = true } }, { "confirm", { version = "1" } },
+			{ "ready", { ready = "yes" } }, { "request", { userId = 1.5 } }, { "respond", { userId = {} } },
+			{ "__index", {} }, { "commit", {} }, { "setCoins", { amount = {} } },
+		}
+		for _, args in junk do
+			world.clock += 1
+			world.service:handleCommand(alice, args[1], args[2])
+		end
+		expect.equal(#world.session(alice):offerOf(1).order, 0)
+		expect.equal(world.data[1].coins, 500)
+	end)
+
+	-- Confirming is refused until both are ready and the countdown has passed.
+	t.test("enforces the confirm countdown", function()
+		local world, alice, bob = twoTraders()
+		local session = world.open(alice, bob)
+		world.cmd(alice, "setItem", { uid = "a2", include = true })
+		world.cmd(alice, "confirm", { version = session.version })
+		expect.equal(world.lastNotice(alice), "Both players need to be ready first.")
+		world.cmd(alice, "ready", { ready = true })
+		world.cmd(bob, "ready", { ready = true })
+		world.cmd(alice, "confirm", { version = session.version })
+		expect.equal(world.lastNotice(alice), "Wait for the countdown to finish.")
+		expect.falsy(session.confirmed[1])
+		world.clock += config.CONFIRM_DELAY
+		world.cmd(alice, "confirm", { version = session.version })
+		expect.truthy(session.confirmed[1])
+	end)
+
+	-- Changing the offer after both are ready clears ready, and a confirm for the old offer fails.
+	t.test("blocks the last-second swap", function()
+		local world, alice, bob = twoTraders()
+		local session = world.open(alice, bob)
+		world.cmd(alice, "setItem", { uid = "a1", include = true })
+		world.cmd(alice, "ready", { ready = true })
+		world.cmd(bob, "ready", { ready = true })
+		world.clock += config.CONFIRM_DELAY
+		local seenByBob = session.version
+		world.cmd(bob, "confirm", { version = seenByBob })
+		-- Alice swaps the dragon for a sword and tries to finish before Bob notices.
+		world.cmd(alice, "setItem", { uid = "a1", include = false })
+		world.cmd(alice, "setItem", { uid = "a2", include = true })
+		expect.falsy(session.ready[2])
+		expect.falsy(session.confirmed[2])
+		world.cmd(alice, "ready", { ready = true })
+		world.cmd(bob, "ready", { ready = true })
+		world.clock += config.CONFIRM_DELAY
+		world.cmd(alice, "confirm", { version = session.version })
+		world.cmd(bob, "confirm", { version = seenByBob }) -- Bob's client still shows the old offer
+		expect.equal(world.lastNotice(bob), "The offer changed. Check it again before confirming.")
+		expect.equal(world.data[1].items.a2, "wooden_sword") -- nothing moved
+		expect.equal(session.status, "open")
+	end)
+
+	-- If an offered item leaves the inventory some other way, the swap is cancelled whole.
+	t.test("cancels the whole trade if an offered item disappeared", function()
+		local world, alice, bob = twoTraders()
+		world.open(alice, bob)
+		world.cmd(alice, "setItem", { uid = "a1", include = true })
+		world.cmd(bob, "setItem", { uid = "b1", include = true })
+		world.cmd(bob, "setCoins", { amount = 100 })
+		world.data[1].items.a1 = nil -- e.g. sold through a system that ignored isLocked
+		world.readyAndConfirm(alice, bob)
+		expect.equal(world.data[2].items.b1, "crystal_fox")
+		expect.equal(world.data[2].coins, 100)
+		expect.equal(world.data[1].coins, 500)
+		expect.equal(world.lastOf(alice, "tradeClosed").status, "cancelled")
+		expect.equal(#world.saves, 0)
+	end)
+
+	-- Coins spent elsewhere after being offered also cancel the swap.
+	t.test("cancels if a player no longer has the offered coins", function()
+		local world, alice, bob = twoTraders()
+		world.open(alice, bob)
+		world.cmd(alice, "setCoins", { amount = 400 })
+		world.cmd(bob, "setItem", { uid = "b1", include = true })
+		world.data[1].coins = 10
+		world.readyAndConfirm(alice, bob)
+		expect.equal(world.data[2].items.b1, "crystal_fox")
+		expect.equal(world.data[1].coins, 10)
+	end)
+
+	-- Leaving mid-trade cancels it, nothing moves, and the other player is told.
+	t.test("cancels when a player leaves", function()
+		local world, alice, bob = twoTraders()
+		world.open(alice, bob)
+		world.cmd(alice, "setItem", { uid = "a1", include = true })
+		world.cmd(alice, "ready", { ready = true })
+		world.service:playerRemoving(alice)
+		expect.equal(world.session(bob), nil)
+		expect.equal(world.lastOf(bob, "tradeClosed").reason, "Alice left the game.")
+		expect.equal(world.data[1].items.a1, "golden_dragon")
+	end)
+
+	-- A second confirm after the swap can't run it again.
+	t.test("swaps exactly once even if confirm is spammed", function()
+		local world, alice, bob = twoTraders()
+		local session = world.open(alice, bob)
+		world.cmd(alice, "setCoins", { amount = 100 })
+		world.cmd(bob, "setItem", { uid = "b2", include = true })
+		world.readyAndConfirm(alice, bob)
+		for _ = 1, 5 do
+			world.cmd(alice, "confirm", { version = session.version })
+			world.cmd(bob, "confirm", { version = session.version })
+		end
+		expect.equal(world.data[1].coins, 400)
+		expect.equal(world.data[2].coins, 200)
+		expect.equal(#world.saves, 2)
+	end)
+
+	-- Requests: not to yourself, not while either player is trading, and they expire.
+	t.test("validates trade requests", function()
+		local world, alice, bob = twoTraders()
+		local carol = world.addPlayer(3, "Carol", {}, 0)
+		world.cmd(alice, "request", { userId = 1 })
+		expect.equal(world.lastNotice(alice), "You can't trade with that player.")
+		world.cmd(alice, "request", { userId = 999 })
+		expect.equal(world.lastNotice(alice), "That player isn't available.")
+		world.open(alice, bob)
+		world.cmd(carol, "request", { userId = 1 })
+		expect.equal(world.lastNotice(carol), "Alice is already trading.")
+		world.cmd(alice, "request", { userId = 3 })
+		expect.equal(world.lastNotice(alice), "Finish your current trade first.")
+	end)
+
+	-- An unanswered request expires, and a late accept doesn't open a trade.
+	t.test("expires unanswered requests", function()
+		local world, alice, bob = twoTraders()
+		world.cmd(alice, "request", { userId = 2 })
+		world.clock += config.REQUEST_TIMEOUT + 1
+		world.service:update()
+		expect.equal(world.lastNotice(alice), "Your trade request wasn't answered.")
+		world.cmd(bob, "respond", { userId = 1, accept = true })
+		expect.equal(world.session(bob), nil)
+	end)
+
+	-- Two players asking each other opens the trade straight away.
+	t.test("mutual requests open a trade", function()
+		local world, alice, bob = twoTraders()
+		world.cmd(alice, "request", { userId = 2 })
+		world.cmd(bob, "request", { userId = 1 })
+		expect.truthy(world.session(alice))
+		expect.equal(world.session(alice), world.session(bob))
+	end)
+
+	-- Declining tells the requester and opens nothing.
+	t.test("declining a request", function()
+		local world, alice, bob = twoTraders()
+		world.cmd(alice, "request", { userId = 2 })
+		world.cmd(bob, "respond", { userId = 1, accept = false })
+		expect.equal(world.session(alice), nil)
+		expect.equal(world.lastNotice(alice), "Bob declined your trade request.")
+	end)
+
+	-- Each side is limited to MAX_ITEMS_PER_SIDE items.
+	t.test("limits items per side", function()
+		local world = makeWorld()
+		local items = {}
+		for i = 1, config.MAX_ITEMS_PER_SIDE + 2 do
+			items["u" .. i] = "wooden_sword"
+		end
+		local alice = world.addPlayer(1, "Alice", items, 0)
+		local bob = world.addPlayer(2, "Bob", {}, 0)
+		local session = world.open(alice, bob)
+		for i = 1, config.MAX_ITEMS_PER_SIDE + 2 do
+			world.cmd(alice, "setItem", { uid = "u" .. i, include = true })
+		end
+		expect.equal(#session:offerOf(1).order, config.MAX_ITEMS_PER_SIDE)
+	end)
+
+	-- A trade that would overfill an inventory is cancelled before anything moves.
+	t.test("refuses to overfill an inventory", function()
+		local world = makeWorld()
+		local full = {}
+		for i = 1, config.MAX_INVENTORY do
+			full["f" .. i] = "apple_pet"
+		end
+		local alice = world.addPlayer(1, "Alice", { a1 = "void_blade" }, 0)
+		local bob = world.addPlayer(2, "Bob", full, 50)
+		world.open(alice, bob)
+		world.cmd(alice, "setItem", { uid = "a1", include = true })
+		world.cmd(bob, "setCoins", { amount = 50 })
+		world.readyAndConfirm(alice, bob)
+		expect.equal(world.data[1].items.a1, "void_blade")
+		expect.equal(world.data[2].coins, 50)
+		expect.equal(world.lastOf(alice, "tradeClosed").status, "cancelled")
+	end)
+
+	-- A flood of commands is cut off by the rate limiter.
+	t.test("rate limits command spam", function()
+		local world, alice, bob = twoTraders()
+		world.open(alice, bob)
+		local session = world.session(alice)
+		local before = session.version
+		for i = 1, 100 do
+			world.service:handleCommand(alice, "setItem", { uid = "a2", include = i % 2 == 1 })
+		end
+		expect.truthy(session.version - before < 20)
+	end)
+
+	-- An offered item reports as locked so other systems leave it alone.
+	t.test("locks offered items", function()
+		local world, alice, bob = twoTraders()
+		world.open(alice, bob)
+		world.cmd(alice, "setItem", { uid = "a1", include = true })
+		expect.truthy(world.service:isLocked(1, "a1"))
+		expect.falsy(world.service:isLocked(1, "a2"))
+		world.cmd(alice, "cancel", {})
+		expect.falsy(world.service:isLocked(1, "a1"))
+	end)
+
+	-- Studio's local multi-player test gives players negative user ids; they must work too.
+	t.test("works with negative Studio user ids", function()
+		local world = makeWorld()
+		local p1 = world.addPlayer(-1, "Player1", { x1 = "iron_shield" }, 0)
+		local p2 = world.addPlayer(-2, "Player2", {}, 10)
+		world.open(p1, p2)
+		world.cmd(p1, "setItem", { uid = "x1", include = true })
+		world.cmd(p2, "setCoins", { amount = 10 })
+		world.readyAndConfirm(p1, p2)
+		expect.equal(world.data[-2].items.x1, "iron_shield")
+		expect.equal(world.data[-1].coins, 10)
+	end)
+
+	-- Leaving clears that player's request cooldowns and nobody else's, even with negative ids
+	-- (a "-" is a pattern character, so string patterns would match the wrong keys).
+	t.test("leaving clears only that player's cooldowns", function()
+		local world = makeWorld()
+		local a = world.addPlayer(-1, "A", {}, 0)
+		local b = world.addPlayer(-11, "B", {}, 0)
+		local c = world.addPlayer(5, "C", {}, 0)
+		world.addPlayer(21, "D", {}, 0)
+		world.cmd(a, "request", { userId = 5 })
+		world.cmd(b, "request", { userId = 5 })
+		world.cmd(c, "request", { userId = 21 }) -- "5>21" ends in 1, like "-1"
+		world.service:playerRemoving(a)
+		expect.equal(world.service.lastAsked["-1>5"], nil)
+		expect.truthy(world.service.lastAsked["-11>5"])
+		expect.truthy(world.service.lastAsked["5>21"])
+	end)
+
+	-- The partner's offer is shown with item ids, so the client can render it.
+	t.test("snapshots show both offers", function()
+		local world, alice, bob = twoTraders()
+		world.open(alice, bob)
+		world.cmd(bob, "setItem", { uid = "b1", include = true })
+		local snap = world.lastOf(alice, "trade")
+		expect.equal(snap.partner.name, "Bob")
+		expect.equal(snap.theirs.items[1].id, "crystal_fox")
+		expect.equal(#snap.mine.items, 0)
+	end)
+end
+]]></ProtectedString></Properties></Item><Item class="ModuleScript" referent="RBX00000012"><Properties><string name="Name">TradeSession_Test</string><ProtectedString name="Source"><![CDATA[-- Tests for ServerScriptService.TradingServer.TradeSession: the trade state machine on its own.
+return function(t)
+	local TradeSession = require(game:GetService("ServerScriptService").TradingServer.TradeSession)
+	local expect = t.expect
+	local config = { MAX_ITEMS_PER_SIDE = 2, CONFIRM_DELAY = 3, IDLE_TIMEOUT = 60 }
+
+	local function newSession()
+		return TradeSession.new("t1", 1, 2, 0, config)
+	end
+
+	-- Every change to an offer bumps the version; repeating the same change doesn't.
+	t.test("changes bump the version once", function()
+		local s = newSession()
+		s:setItem(1, "u1", true, 1)
+		s:setItem(1, "u1", true, 2)
+		expect.equal(s.version, 2)
+		s:setCoins(2, 10, 3)
+		s:setCoins(2, 10, 4)
+		expect.equal(s.version, 3)
+	end)
+
+	-- Nobody can get ready on a trade where neither side offers anything.
+	t.test("an empty trade can't be readied", function()
+		local s = newSession()
+		local ok, err = s:setReady(1, true, 1)
+		expect.falsy(ok)
+		expect.equal(err, "Add something to the trade first.")
+	end)
+
+	-- A one-sided trade (a gift) is allowed.
+	t.test("a gift can be readied", function()
+		local s = newSession()
+		s:setItem(1, "u1", true, 1)
+		expect.truthy((s:setReady(2, true, 2)))
+	end)
+
+	-- The countdown starts when the second player gets ready.
+	t.test("confirmIn counts down from both ready", function()
+		local s = newSession()
+		s:setItem(1, "u1", true, 0)
+		s:setReady(1, true, 1)
+		expect.equal(s:confirmIn(1), nil)
+		s:setReady(2, true, 2)
+		expect.equal(s:confirmIn(2), 3)
+		expect.equal(s:confirmIn(4), 1)
+		expect.equal(s:confirmIn(10), 0)
+	end)
+
+	-- Un-readying clears both confirmations and stops the countdown.
+	t.test("unready resets confirmations", function()
+		local s = newSession()
+		s:setItem(1, "u1", true, 0)
+		s:setReady(1, true, 0)
+		s:setReady(2, true, 0)
+		s:confirm(1, s.version, 5)
+		s:setReady(2, false, 6)
+		expect.falsy(s.confirmed[1])
+		expect.equal(s:confirmIn(6), nil)
+	end)
+
+	-- Completion is reported only on the second confirmation.
+	t.test("both confirmations complete the trade", function()
+		local s = newSession()
+		s:setItem(1, "u1", true, 0)
+		s:setReady(1, true, 0)
+		s:setReady(2, true, 0)
+		local ok1, _, done1 = s:confirm(1, s.version, 3)
+		local ok2, _, done2 = s:confirm(2, s.version, 3)
+		expect.truthy(ok1 and ok2)
+		expect.falsy(done1)
+		expect.truthy(done2)
+	end)
+
+	-- The per-side item cap is enforced and removing frees a slot.
+	t.test("item cap and removal", function()
+		local s = newSession()
+		s:setItem(1, "u1", true, 0)
+		s:setItem(1, "u2", true, 0)
+		local ok = s:setItem(1, "u3", true, 0)
+		expect.falsy(ok)
+		s:setItem(1, "u1", false, 0)
+		expect.truthy((s:setItem(1, "u3", true, 0)))
+		expect.deepEqual(s:offerOf(1).order, { "u2", "u3" })
+	end)
+
+	-- A finished session refuses further changes.
+	t.test("a closed session refuses changes", function()
+		local s = newSession()
+		s.status = "cancelled"
+		local ok, err = s:setItem(1, "u1", true, 0)
+		expect.falsy(ok)
+		expect.equal(err, "This trade has ended.")
+	end)
+
+	-- Idle detection uses the time of the last change.
+	t.test("idle after IDLE_TIMEOUT without changes", function()
+		local s = newSession()
+		s:setItem(1, "u1", true, 30)
+		expect.falsy(s:isIdle(80))
+		expect.truthy(s:isIdle(90))
+	end)
+end
+]]></ProtectedString></Properties></Item></Item></Item></Item><Item class="StarterPlayer" referent="RBX00000018"><Properties><string name="Name">StarterPlayer</string></Properties><Item class="StarterPlayerScripts" referent="RBX00000017"><Properties><string name="Name">StarterPlayerScripts</string></Properties><Item class="LocalScript" referent="RBX00000016"><Properties><string name="Name">TradingClient</string><ProtectedString name="Source"><![CDATA[--[[
+	TradingClient: the whole trading UI, built in code.
+
+	The client never decides anything. It shows the state the server sends (inventory, the open
+	trade, requests, notices) and asks the server to act. A modified client can only send
+	requests, and the server checks every one of them.
+]]
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+
+local player = Players.LocalPlayer
+local Shared = ReplicatedStorage:WaitForChild("TradingShared")
+local Items = require(Shared:WaitForChild("Items"))
+local config = require(Shared:WaitForChild("TradeConfig"))
+local remotes = ReplicatedStorage:WaitForChild(config.REMOTES_FOLDER)
+local commandRemote = remotes:WaitForChild("TradeCommand")
+local stateRemote = remotes:WaitForChild("TradeState")
+
+local function send(action: string, payload: { [string]: any }?)
+	commandRemote:FireServer(action, payload or {})
+end
+
+-- Style and small builders ---------------------------------------------------------------------
+local C = {
+	bg = Color3.fromRGB(22, 25, 32),
+	panel = Color3.fromRGB(32, 36, 47),
+	raised = Color3.fromRGB(46, 52, 66),
+	text = Color3.fromRGB(236, 239, 244),
+	muted = Color3.fromRGB(148, 156, 172),
+	accent = Color3.fromRGB(78, 146, 255),
+	good = Color3.fromRGB(64, 184, 104),
+	bad = Color3.fromRGB(222, 84, 84),
+	warn = Color3.fromRGB(242, 178, 58),
+}
+
+local function make(className: string, props: { [string]: any }?, children: { Instance }?)
+	local inst = Instance.new(className)
+	for key, value in props or {} do
+		if key ~= "Parent" then
+			(inst :: any)[key] = value
+		end
+	end
+	for _, child in children or {} do
+		child.Parent = inst
+	end
+	if props and props.Parent then
+		inst.Parent = props.Parent
+	end
+	return inst
+end
+
+local function corner(radius: number?)
+	return make("UICorner", { CornerRadius = UDim.new(0, radius or 8) })
+end
+
+local function stroke(color: Color3?, thickness: number?)
+	return make("UIStroke", {
+		Color = color or C.raised,
+		Thickness = thickness or 1,
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+	})
+end
+
+local function padding(px: number)
+	return make("UIPadding", {
+		PaddingTop = UDim.new(0, px), PaddingBottom = UDim.new(0, px),
+		PaddingLeft = UDim.new(0, px), PaddingRight = UDim.new(0, px),
+	})
+end
+
+local function merge(base, extra)
+	for key, value in extra or {} do
+		base[key] = value
+	end
+	return base
+end
+
+local function label(props)
+	return make("TextLabel", merge({
+		BackgroundTransparency = 1,
+		Font = Enum.Font.GothamMedium,
+		TextColor3 = C.text,
+		TextSize = 16,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, props))
+end
+
+local function button(text: string, color: Color3?, props)
+	return make("TextButton", merge({
+		Text = text,
+		BackgroundColor3 = color or C.raised,
+		Font = Enum.Font.GothamBold,
+		TextColor3 = C.text,
+		TextSize = 16,
+		AutoButtonColor = true,
+	}, props), { corner(8) })
+end
+
+local function clear(container: Instance)
+	for _, child in container:GetChildren() do
+		if child:IsA("GuiObject") then
+			child:Destroy()
+		end
+	end
+end
+
+local function scroller(props, layout: Instance)
+	return make("ScrollingFrame", merge({
+		BackgroundColor3 = C.bg,
+		BorderSizePixel = 0,
+		ScrollBarThickness = 6,
+		ScrollBarImageColor3 = C.raised,
+		CanvasSize = UDim2.new(),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ScrollingDirection = Enum.ScrollingDirection.Y,
+	}, props), { corner(8), padding(8), layout })
+end
+
+local TILE = UDim2.fromOffset(92, 70)
+
+local function tileGrid(props)
+	return scroller(props, make("UIGridLayout", {
+		CellSize = TILE,
+		CellPadding = UDim2.fromOffset(8, 8),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+	}))
+end
+
+-- One item: rarity colour strip, name, rarity, optional badge.
+local function itemTile(itemId: string, opts)
+	local def = Items.get(itemId)
+	local rarity = def and Items.Rarities[def.rarity]
+	local color = if rarity then rarity.color else C.muted
+	local tile = make("TextButton", {
+		Text = "",
+		AutoButtonColor = opts.onClick ~= nil,
+		BackgroundColor3 = C.raised,
+		BackgroundTransparency = if opts.dim then 0.45 else 0,
+		LayoutOrder = opts.order or 0,
+	}, {
+		corner(8),
+		make("UIStroke", { Color = color, Thickness = 1.5, Transparency = if opts.dim then 0.6 else 0 }),
+		make("Frame", { BackgroundColor3 = color, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 5) }, { corner(8) }),
+		label({
+			Text = if def then def.name else itemId,
+			Font = Enum.Font.GothamBold,
+			TextSize = 13,
+			TextWrapped = true,
+			TextXAlignment = Enum.TextXAlignment.Center,
+			TextTransparency = if opts.dim then 0.4 else 0,
+			Position = UDim2.fromOffset(4, 14),
+			Size = UDim2.new(1, -8, 0, 32),
+		}),
+		label({
+			Text = if def then def.rarity else "?",
+			TextSize = 11,
+			TextColor3 = color,
+			TextXAlignment = Enum.TextXAlignment.Center,
+			TextTransparency = if opts.dim then 0.4 else 0,
+			Position = UDim2.new(0, 4, 1, -20),
+			Size = UDim2.new(1, -8, 0, 16),
+		}),
+	})
+	if opts.badge then
+		make("TextLabel", {
+			Text = opts.badge,
+			Font = Enum.Font.GothamBold,
+			TextSize = 10,
+			TextColor3 = C.bg,
+			BackgroundColor3 = opts.badgeColor or C.warn,
+			AutomaticSize = Enum.AutomaticSize.X,
+			Size = UDim2.fromOffset(0, 16),
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.new(1, -6, 0, 3), -- sits on the rarity strip, clear of the name
+			Parent = tile,
+		}, { corner(4), make("UIPadding", { PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4) }) })
+	end
+	if opts.onClick then
+		tile.Activated:Connect(opts.onClick)
+	end
+	return tile
+end
+
+-- Screen ---------------------------------------------------------------------------------------
+local gui = make("ScreenGui", {
+	Name = "TradingUI",
+	ResetOnSpawn = false,
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+	Parent = player:WaitForChild("PlayerGui"),
+})
+local uiScale = make("UIScale", { Parent = gui })
+local function rescale()
+	local camera = workspace.CurrentCamera
+	if camera then
+		uiScale.Scale = math.clamp(camera.ViewportSize.Y / 760, 0.55, 1.15)
+	end
+end
+rescale()
+workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(rescale)
+
+local function window(title: string, size: UDim2, props)
+	local frame = make("Frame", merge({
+		BackgroundColor3 = C.panel,
+		Size = size,
+		Visible = false,
+		Parent = gui,
+	}, props), { corner(12), stroke(C.raised, 1) })
+	local titleLabel = label({
+		Text = title,
+		Font = Enum.Font.GothamBold,
+		TextSize = 20,
+		Position = UDim2.fromOffset(16, 12),
+		Size = UDim2.new(1, -72, 0, 28),
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Parent = frame,
+	})
+	local close = button("X", C.raised, {
+		Size = UDim2.fromOffset(32, 32),
+		Position = UDim2.new(1, -44, 0, 10),
+		TextSize = 14,
+		Parent = frame,
+	})
+	return frame, titleLabel, close
+end
+
+-- State from the server --------------------------------------------------------------------------
+local inventory = { coins = 0, items = {}, history = {} }
+local trade = nil -- the latest snapshot of the open trade, or nil
+local confirmDeadline = nil -- os.clock() time when Confirm unlocks
+local theirSignature = nil -- to notice when the other side changes their offer
+
+-- HUD ------------------------------------------------------------------------------------------
+local hud = make("Frame", {
+	BackgroundTransparency = 1,
+	AnchorPoint = Vector2.new(0, 0.5),
+	Position = UDim2.new(0, 16, 0.5, 0),
+	Size = UDim2.fromOffset(150, 100),
+	Parent = gui,
+}, { make("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder }) })
+local inventoryButton = button("Inventory", C.panel, { Size = UDim2.fromOffset(150, 46), LayoutOrder = 1, Parent = hud })
+local tradeButton = button("Trade", C.accent, { Size = UDim2.fromOffset(150, 46), LayoutOrder = 2, Parent = hud })
+
+-- Players panel ----------------------------------------------------------------------------------
+local playersPanel, _, playersClose = window("Trade with...", UDim2.fromOffset(300, 380), {
+	Position = UDim2.new(0, 182, 0.5, -190),
+})
+local playerList = scroller({
+	Position = UDim2.fromOffset(12, 52),
+	Size = UDim2.new(1, -24, 1, -64),
+	Parent = playersPanel,
+}, make("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }))
+local nobodyLabel = label({
+	Text = "Nobody else is here yet.\n\nIn Studio: Test > Clients and Servers, 2 players.",
+	TextColor3 = C.muted,
+	TextSize = 14,
+	TextWrapped = true,
+	TextXAlignment = Enum.TextXAlignment.Center,
+	Position = UDim2.fromOffset(20, 80),
+	Size = UDim2.new(1, -40, 0, 90),
+	Parent = playersPanel,
+})
+
+local function playerRow(name: string, userId: number, order: number)
+	local row = make("Frame", {
+		BackgroundColor3 = C.raised,
+		Size = UDim2.new(1, -4, 0, 44),
+		LayoutOrder = order,
+		Parent = playerList,
+	}, { corner(8) })
+	label({
+		Text = name,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Position = UDim2.fromOffset(12, 0),
+		Size = UDim2.new(1, -110, 1, 0),
+		Parent = row,
+	})
+	local ask = button("Trade", C.accent, {
+		Size = UDim2.fromOffset(80, 32),
+		Position = UDim2.new(1, -88, 0.5, -16),
+		TextSize = 14,
+		Parent = row,
+	})
+	ask.Activated:Connect(function()
+		send("request", { userId = userId })
+	end)
+end
+
+local function renderPlayers()
+	clear(playerList)
+	local count = 0
+	for _, other in Players:GetPlayers() do
+		if other ~= player then
+			count += 1
+			playerRow(other.DisplayName, other.UserId, count)
+		end
+	end
+	if RunService:IsStudio() then -- the server-side test bot only exists in Studio
+		count += 1
+		playerRow(config.STUDIO_BOT_NAME .. " (Studio only)", config.STUDIO_BOT_ID, count)
+	end
+	nobodyLabel.Visible = count == 0
+end
+
+-- Inventory panel --------------------------------------------------------------------------------
+local inventoryPanel, _, inventoryClose = window("Inventory", UDim2.fromOffset(440, 530), {
+	Position = UDim2.new(0, 182, 0.5, -265),
+})
+local coinsLabel = label({ Text = "", TextColor3 = C.warn, Position = UDim2.fromOffset(16, 46), Size = UDim2.new(1, -32, 0, 24), Parent = inventoryPanel })
+local inventoryGrid = tileGrid({ Position = UDim2.fromOffset(12, 76), Size = UDim2.new(1, -24, 0, 250), Parent = inventoryPanel })
+label({ Text = "Recent trades", Font = Enum.Font.GothamBold, Position = UDim2.fromOffset(16, 334), Size = UDim2.new(1, -32, 0, 24), Parent = inventoryPanel })
+local historyList = scroller({
+	Position = UDim2.fromOffset(12, 362),
+	Size = UDim2.new(1, -24, 0, 110),
+	Parent = inventoryPanel,
+}, make("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }))
+local testItemsButton = button("Get 3 test items (Studio only)", C.raised, {
+	Size = UDim2.new(1, -24, 0, 34),
+	Position = UDim2.fromOffset(12, 482),
+	TextSize = 14,
+	Visible = RunService:IsStudio(),
+	Parent = inventoryPanel,
+})
+
+local function describe(itemIds, coins: number): string
+	local parts = {}
+	for _, id in itemIds do
+		local def = Items.get(id)
+		table.insert(parts, if def then def.name else id)
+	end
+	if coins > 0 then
+		table.insert(parts, coins .. " coins")
+	end
+	return if #parts > 0 then table.concat(parts, ", ") else "nothing"
+end
+
+local function renderInventory()
+	coinsLabel.Text = ("Coins: %d   Items: %d / %d"):format(inventory.coins, #inventory.items, config.MAX_INVENTORY)
+	clear(inventoryGrid)
+	for i, item in inventory.items do
+		local tradable = Items.isTradable(item.id)
+		itemTile(item.id, {
+			order = i,
+			badge = if tradable then nil else "Bound",
+			badgeColor = C.muted,
+		}).Parent = inventoryGrid
+	end
+	clear(historyList)
+	if #inventory.history == 0 then
+		label({ Text = "No trades yet.", TextColor3 = C.muted, TextSize = 13, Size = UDim2.new(1, 0, 0, 20), Parent = historyList })
+	end
+	for i, record in inventory.history do
+		label({
+			Text = ("With %s: gave %s; got %s"):format(record.partner, describe(record.gave, record.coinsGave), describe(record.got, record.coinsGot)),
+			TextSize = 13,
+			TextWrapped = true,
+			AutomaticSize = Enum.AutomaticSize.Y,
+			Size = UDim2.new(1, -4, 0, 18),
+			LayoutOrder = i,
+			Parent = historyList,
+		})
+	end
+end
+
+-- Trade window -----------------------------------------------------------------------------------
+local tradeWindow, tradeTitle, tradeClose = window("Trading", UDim2.fromOffset(780, 590), {
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.fromScale(0.5, 0.5),
+})
+label({ Text = "Your items", Font = Enum.Font.GothamBold, TextColor3 = C.muted, TextSize = 14, Position = UDim2.fromOffset(16, 52), Size = UDim2.fromOffset(300, 24), Parent = tradeWindow })
+local tradeInventoryGrid = tileGrid({ Position = UDim2.fromOffset(16, 80), Size = UDim2.fromOffset(316, 436), Parent = tradeWindow })
+
+local function offerHeader(y: number)
+	local title = label({ Font = Enum.Font.GothamBold, Position = UDim2.fromOffset(348, y), Size = UDim2.fromOffset(280, 24), Parent = tradeWindow })
+	local pill = make("TextLabel", {
+		Font = Enum.Font.GothamBold,
+		TextSize = 12,
+		TextColor3 = C.bg,
+		BackgroundColor3 = C.raised,
+		AnchorPoint = Vector2.new(1, 0),
+		Position = UDim2.fromOffset(764, y + 2),
+		Size = UDim2.fromOffset(104, 20),
+		Parent = tradeWindow,
+	}, { corner(10) })
+	return title, pill
+end
+
+local myTitle, myPill = offerHeader(52)
+myTitle.Text = "Your offer"
+local myOfferGrid = tileGrid({ Position = UDim2.fromOffset(348, 80), Size = UDim2.fromOffset(416, 164), Parent = tradeWindow })
+label({ Text = "Coins offered:", TextSize = 14, Position = UDim2.fromOffset(350, 252), Size = UDim2.fromOffset(110, 30), Parent = tradeWindow })
+local coinsBox = make("TextBox", {
+	Text = "0",
+	PlaceholderText = "0",
+	ClearTextOnFocus = false,
+	Font = Enum.Font.GothamMedium,
+	TextSize = 15,
+	TextColor3 = C.text,
+	BackgroundColor3 = C.bg,
+	Position = UDim2.fromOffset(462, 252),
+	Size = UDim2.fromOffset(120, 30),
+	Parent = tradeWindow,
+}, { corner(6), stroke(C.raised, 1) })
+local setCoinsButton = button("Set", C.raised, { TextSize = 14, Position = UDim2.fromOffset(590, 252), Size = UDim2.fromOffset(56, 30), Parent = tradeWindow })
+local haveCoinsLabel = label({ TextSize = 13, TextColor3 = C.muted, Position = UDim2.fromOffset(656, 252), Size = UDim2.fromOffset(110, 30), Parent = tradeWindow })
+
+local theirTitle, theirPill = offerHeader(292)
+local theirOfferGrid = tileGrid({ Position = UDim2.fromOffset(348, 320), Size = UDim2.fromOffset(416, 164), Parent = tradeWindow })
+local theirStroke = make("UIStroke", { Color = C.warn, Thickness = 2, Transparency = 1, Parent = theirOfferGrid })
+local theirCoinsLabel = label({ TextSize = 14, TextColor3 = C.warn, Position = UDim2.fromOffset(350, 490), Size = UDim2.fromOffset(410, 24), Parent = tradeWindow })
+
+local statusLabel = label({ TextSize = 14, TextColor3 = C.muted, TextWrapped = true, Position = UDim2.fromOffset(16, 528), Size = UDim2.fromOffset(380, 46), Parent = tradeWindow })
+local readyButton = button("Ready", C.accent, { Position = UDim2.fromOffset(406, 530), Size = UDim2.fromOffset(120, 44), Parent = tradeWindow })
+local confirmButton = button("Confirm", C.raised, { Position = UDim2.fromOffset(534, 530), Size = UDim2.fromOffset(130, 44), AutoButtonColor = false, Parent = tradeWindow })
+local cancelButton = button("Cancel", C.bad, { Position = UDim2.fromOffset(672, 530), Size = UDim2.fromOffset(92, 44), Parent = tradeWindow })
+local confirmEnabled = false
+
+local function setPill(pill: TextLabel, side)
+	if side.confirmed then
+		pill.Text, pill.BackgroundColor3 = "CONFIRMED", C.good
+	elseif side.ready then
+		pill.Text, pill.BackgroundColor3 = "READY", C.accent
+	else
+		pill.Text, pill.BackgroundColor3 = "NOT READY", C.raised
+	end
+	pill.TextColor3 = if side.ready or side.confirmed then C.bg else C.muted
+end
+
+local function signature(side): string
+	local uids = {}
+	for _, item in side.items do
+		table.insert(uids, item.uid)
+	end
+	return table.concat(uids, ",") .. "|" .. side.coins
+end
+
+local function flashTheirOffer()
+	if not theirStroke then
+		return
+	end
+	theirStroke.Transparency = 0
+	TweenService:Create(theirStroke, TweenInfo.new(1.6), { Transparency = 1 }):Play()
+end
+
+local function renderTrade()
+	tradeWindow.Visible = trade ~= nil
+	if not trade then
+		return
+	end
+	playersPanel.Visible = false
+	inventoryPanel.Visible = false
+	tradeTitle.Text = "Trading with " .. trade.partner.name
+	theirTitle.Text = trade.partner.name .. "'s offer"
+
+	local offered = {}
+	for _, item in trade.mine.items do
+		offered[item.uid] = true
+	end
+	clear(tradeInventoryGrid)
+	for i, item in inventory.items do
+		local tradable = Items.isTradable(item.id)
+		local isOffered = offered[item.uid] == true
+		itemTile(item.id, {
+			order = i,
+			dim = isOffered or not tradable,
+			badge = if isOffered then "Offered" elseif not tradable then "Bound" else nil,
+			badgeColor = if isOffered then C.warn else C.muted,
+			onClick = if tradable
+				then function()
+					send("setItem", { uid = item.uid, include = not isOffered })
+				end
+				else nil,
+		}).Parent = tradeInventoryGrid
+	end
+
+	clear(myOfferGrid)
+	for i, item in trade.mine.items do
+		itemTile(item.id, {
+			order = i,
+			onClick = function()
+				send("setItem", { uid = item.uid, include = false })
+			end,
+		}).Parent = myOfferGrid
+	end
+	clear(theirOfferGrid)
+	for i, item in trade.theirs.items do
+		itemTile(item.id, { order = i }).Parent = theirOfferGrid
+	end
+
+	if not coinsBox:IsFocused() then
+		coinsBox.Text = tostring(trade.mine.coins)
+	end
+	haveCoinsLabel.Text = ("You have %d"):format(inventory.coins)
+	theirCoinsLabel.Text = if trade.theirs.coins > 0 then ("+ %d coins"):format(trade.theirs.coins) else ""
+	setPill(myPill, trade.mine)
+	setPill(theirPill, trade.theirs)
+
+	readyButton.Text = if trade.mine.ready then "Not ready" else "Ready"
+	readyButton.BackgroundColor3 = if trade.mine.ready then C.raised else C.accent
+
+	local status
+	if trade.mine.confirmed then
+		status = "Waiting for " .. trade.partner.name .. " to confirm..."
+	elseif trade.mine.ready and trade.theirs.ready then
+		status = "Both ready. Check both offers carefully, then confirm."
+	elseif trade.mine.ready then
+		status = "Waiting for " .. trade.partner.name .. " to get ready..."
+	elseif trade.theirs.ready then
+		status = trade.partner.name .. " is ready. Check their offer."
+	else
+		status = "Click your items to offer them. Click an offered item to take it back."
+	end
+	statusLabel.Text = status
+end
+
+-- The Confirm button counts down locally; the server enforces the same delay on its own clock.
+RunService.Heartbeat:Connect(function()
+	if not trade then
+		return
+	end
+	local text, enabled
+	if trade.mine.confirmed then
+		text, enabled = "Confirmed", false
+	elseif not (trade.mine.ready and trade.theirs.ready) or not confirmDeadline then
+		text, enabled = "Confirm", false
+	else
+		local left = confirmDeadline - os.clock()
+		if left > 0 then
+			text, enabled = ("Confirm (%d)"):format(math.ceil(left)), false
+		else
+			text, enabled = "Confirm", true
+		end
+	end
+	confirmEnabled = enabled
+	confirmButton.Text = text
+	confirmButton.BackgroundColor3 = if enabled then C.good else C.raised
+	confirmButton.TextColor3 = if enabled then C.text else C.muted
+end)
+
+-- Toasts -----------------------------------------------------------------------------------------
+local requestStack = make("Frame", {
+	BackgroundTransparency = 1,
+	AnchorPoint = Vector2.new(0.5, 0),
+	Position = UDim2.new(0.5, 0, 0, 16),
+	Size = UDim2.fromOffset(380, 320),
+	Parent = gui,
+}, { make("UIListLayout", { Padding = UDim.new(0, 8), HorizontalAlignment = Enum.HorizontalAlignment.Center }) })
+
+local noticeStack = make("Frame", {
+	BackgroundTransparency = 1,
+	AnchorPoint = Vector2.new(0.5, 1),
+	Position = UDim2.new(0.5, 0, 1, -20),
+	Size = UDim2.fromOffset(480, 220),
+	Parent = gui,
+}, {
+	make("UIListLayout", {
+		Padding = UDim.new(0, 6),
+		HorizontalAlignment = Enum.HorizontalAlignment.Center,
+		VerticalAlignment = Enum.VerticalAlignment.Bottom,
+		SortOrder = Enum.SortOrder.LayoutOrder,
+	}),
+})
+
+local noticeCount = 0
+local function notice(text: string, color: Color3?)
+	noticeCount += 1
+	local toasts = {}
+	for _, child in noticeStack:GetChildren() do
+		if child:IsA("TextLabel") then
+			table.insert(toasts, child)
+		end
+	end
+	if #toasts >= 4 then
+		table.sort(toasts, function(a, b)
+			return a.LayoutOrder < b.LayoutOrder
+		end)
+		toasts[1]:Destroy()
+	end
+	local toast = make("TextLabel", {
+		Text = text,
+		Font = Enum.Font.GothamMedium,
+		TextSize = 15,
+		TextColor3 = C.text,
+		TextWrapped = true,
+		BackgroundColor3 = C.panel,
+		Size = UDim2.fromOffset(480, 42),
+		LayoutOrder = noticeCount,
+		Parent = noticeStack,
+	}, { corner(8), stroke(color or C.raised, 1.5), padding(6) })
+	task.delay(3.5, function()
+		if toast.Parent then
+			local fade = TweenInfo.new(0.4)
+			TweenService:Create(toast, fade, { BackgroundTransparency = 1, TextTransparency = 1 }):Play()
+			task.wait(0.4)
+			toast:Destroy()
+		end
+	end)
+end
+
+local requestCards = {}
+local function showRequest(payload)
+	if requestCards[payload.from] then
+		requestCards[payload.from]:Destroy()
+	end
+	local card = make("Frame", {
+		BackgroundColor3 = C.panel,
+		Size = UDim2.fromOffset(380, 94),
+		Parent = requestStack,
+	}, { corner(10), stroke(C.accent, 1.5) })
+	requestCards[payload.from] = card
+	label({
+		Text = payload.name .. " wants to trade with you",
+		Font = Enum.Font.GothamBold,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Position = UDim2.fromOffset(14, 10),
+		Size = UDim2.new(1, -28, 0, 24),
+		Parent = card,
+	})
+	local accept = button("Accept", C.good, { TextSize = 14, Position = UDim2.fromOffset(14, 44), Size = UDim2.fromOffset(110, 34), Parent = card })
+	local decline = button("Decline", C.raised, { TextSize = 14, Position = UDim2.fromOffset(132, 44), Size = UDim2.fromOffset(110, 34), Parent = card })
+	local bar = make("Frame", {
+		BackgroundColor3 = C.accent,
+		BorderSizePixel = 0,
+		Position = UDim2.new(0, 0, 1, -4),
+		Size = UDim2.new(1, 0, 0, 4),
+		Parent = card,
+	})
+	TweenService:Create(bar, TweenInfo.new(payload.expiresIn, Enum.EasingStyle.Linear), { Size = UDim2.new(0, 0, 0, 4) }):Play()
+	local function close()
+		if requestCards[payload.from] == card then
+			requestCards[payload.from] = nil
+		end
+		card:Destroy()
+	end
+	accept.Activated:Connect(function()
+		send("respond", { userId = payload.from, accept = true })
+		close()
+	end)
+	decline.Activated:Connect(function()
+		send("respond", { userId = payload.from, accept = false })
+		close()
+	end)
+	task.delay(payload.expiresIn, function()
+		if card.Parent then
+			close()
+		end
+	end)
+end
+
+-- Input --------------------------------------------------------------------------------------------
+inventoryButton.Activated:Connect(function()
+	if trade then
+		return
+	end
+	inventoryPanel.Visible = not inventoryPanel.Visible
+	playersPanel.Visible = false
+end)
+tradeButton.Activated:Connect(function()
+	if trade then
+		return
+	end
+	playersPanel.Visible = not playersPanel.Visible
+	inventoryPanel.Visible = false
+	if playersPanel.Visible then
+		renderPlayers()
+	end
+end)
+playersClose.Activated:Connect(function()
+	playersPanel.Visible = false
+end)
+inventoryClose.Activated:Connect(function()
+	inventoryPanel.Visible = false
+end)
+testItemsButton.Activated:Connect(function()
+	send("debugGive")
+end)
+
+local function submitCoins()
+	local amount = tonumber(coinsBox.Text)
+	if not amount or amount < 0 or amount ~= math.floor(amount) then
+		notice("Enter a whole number of coins.", C.bad)
+		if trade then
+			coinsBox.Text = tostring(trade.mine.coins)
+		end
+		return
+	end
+	send("setCoins", { amount = amount })
+end
+setCoinsButton.Activated:Connect(submitCoins)
+coinsBox.FocusLost:Connect(function(enterPressed)
+	if enterPressed then
+		submitCoins()
+	end
+end)
+
+readyButton.Activated:Connect(function()
+	if trade then
+		send("ready", { ready = not trade.mine.ready })
+	end
+end)
+confirmButton.Activated:Connect(function()
+	if trade and confirmEnabled then
+		send("confirm", { version = trade.version })
+	end
+end)
+cancelButton.Activated:Connect(function()
+	send("cancel")
+end)
+tradeClose.Activated:Connect(function()
+	send("cancel")
+end)
+
+Players.PlayerAdded:Connect(function()
+	if playersPanel.Visible then
+		renderPlayers()
+	end
+end)
+Players.PlayerRemoving:Connect(function()
+	task.defer(function()
+		if playersPanel.Visible then
+			renderPlayers()
+		end
+	end)
+end)
+
+-- Messages from the server ------------------------------------------------------------------------
+local handlers = {}
+
+function handlers.inventory(payload)
+	inventory = payload
+	renderInventory()
+	if trade then
+		renderTrade()
+	end
+end
+
+function handlers.trade(payload)
+	local sig = signature(payload.theirs)
+	if trade and trade.id == payload.id and theirSignature and sig ~= theirSignature then
+		flashTheirOffer()
+		if trade.mine.ready or trade.mine.confirmed then
+			notice(payload.partner.name .. " changed their offer. Check it again.", C.warn)
+		end
+	end
+	theirSignature = sig
+	trade = payload
+	confirmDeadline = if payload.confirmIn then os.clock() + payload.confirmIn else nil
+	renderTrade()
+end
+
+function handlers.tradeClosed(payload)
+	trade = nil
+	confirmDeadline = nil
+	theirSignature = nil
+	renderTrade()
+	if payload.status == "completed" then
+		notice("Trade complete!", C.good)
+	elseif payload.reason then
+		notice(payload.reason, C.bad)
+	end
+end
+
+function handlers.request(payload)
+	showRequest(payload)
+end
+
+function handlers.notice(payload)
+	notice(payload.text)
+end
+
+stateRemote.OnClientEvent:Connect(function(kind, payload)
+	local handler = handlers[kind]
+	if handler and type(payload) == "table" then
+		handler(payload)
+	end
+end)
+
+renderInventory()
+send("sync")
+]]></ProtectedString></Properties></Item></Item></Item></roblox>
