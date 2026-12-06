@@ -43,6 +43,9 @@ stateDiagram-v2
 **Without installing anything:** open `build/TradingDemo.rbxlx` in Roblox Studio and press Play.
 You start with coins and some random items. Click **Trade** and choose **Test Bot (Studio only)**:
 a server-side bot accepts, offers its best item, gets ready after you and confirms when allowed.
+Once per trade it also tries the classic scam: right after you're both ready, it swaps its best
+item for its worst. Watch your Ready reset and the warning appear, then decide whether you still
+want the trade. (Set `STUDIO_BOT_SWITCHES = false` in `TradeConfig` for an honest bot.)
 The bot exists only in Studio and goes through the same checks as a real player.
 
 **With two real players:** in Studio, **Test > Clients and Servers**, 2 players, **Start**.

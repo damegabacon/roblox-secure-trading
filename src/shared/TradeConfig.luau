@@ -21,4 +21,7 @@ return {
 	-- In Studio only, a server-side bot you can trade with when you're testing alone.
 	STUDIO_BOT_ID = -999,
 	STUDIO_BOT_NAME = "Test Bot",
+	-- The bot tries one last-second switch per trade (its best item for its worst) so you can
+	-- see the bait-and-switch protection work. false = an honest bot.
+	STUDIO_BOT_SWITCHES = true,
 }

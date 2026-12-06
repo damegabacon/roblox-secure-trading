@@ -106,6 +106,9 @@ return {
 	-- In Studio only, a server-side bot you can trade with when you're testing alone.
 	STUDIO_BOT_ID = -999,
 	STUDIO_BOT_NAME = "Test Bot",
+	-- The bot tries one last-second switch per trade (its best item for its worst) so you can
+	-- see the bait-and-switch protection work. false = an honest bot.
+	STUDIO_BOT_SWITCHES = true,
 }
 ]]></ProtectedString></Properties></Item></Item></Item><Item class="ServerScriptService" referent="RBX0000000E"><Properties><string name="Name">ServerScriptService</string></Properties><Item class="Script" referent="RBX0000000C"><Properties><string name="Name">TradingServer</string><ProtectedString name="Source"><![CDATA[--[[
 	TradingServer: wires the trading modules into the game.
@@ -265,8 +268,10 @@ local service = TradeService.new({
 })
 
 -- The bot accepts requests, offers its best tradable item, gets ready after you do, and
--- confirms once the countdown allows it.
-local botOffered = {} -- [tradeId] = true once the bot has put something in
+-- confirms once the countdown allows it. With STUDIO_BOT_SWITCHES on, it first tries the
+-- classic scam once per trade: when both sides are ready, it swaps its best item for its
+-- worst one. The server resets both players' Ready and your client warns you.
+local botTrades = {} -- [tradeId] = { best, worst, switched }
 function botReact(kind, payload)
 	local function act(delay, action, args)
 		task.delay(delay, function()
@@ -276,19 +281,35 @@ function botReact(kind, payload)
 	if kind == "request" then
 		act(1, "respond", { userId = payload.from, accept = true })
 	elseif kind == "trade" then
-		if not botOffered[payload.id] then
-			botOffered[payload.id] = true
-			for _, item in Inventory.list(botData, Items) do
+		local plan = botTrades[payload.id]
+		if not plan then
+			local tradable = {}
+			for _, item in Inventory.list(botData, Items) do -- best first
 				if Items.isTradable(item.id) then
-					act(1, "setItem", { uid = item.uid, include = true })
-					break
+					table.insert(tradable, item)
 				end
+			end
+			plan = {
+				best = tradable[1],
+				worst = tradable[#tradable],
+				switched = not (config.STUDIO_BOT_SWITCHES and #tradable > 1),
+			}
+			botTrades[payload.id] = plan
+			if plan.best then
+				act(1, "setItem", { uid = plan.best.uid, include = true })
 			end
 		end
 		if payload.theirs.ready and not payload.mine.ready then
 			act(0.8, "ready", { ready = true })
 		elseif payload.mine.ready and payload.theirs.ready and not payload.mine.confirmed and payload.confirmIn then
-			act(payload.confirmIn + 0.3, "confirm", { version = payload.version })
+			if not plan.switched then
+				plan.switched = true
+				local at = math.max(payload.confirmIn - 1.5, 0.5) -- just before you can confirm
+				act(at, "setItem", { uid = plan.worst.uid, include = true })
+				act(at + 0.15, "setItem", { uid = plan.best.uid, include = false })
+			else
+				act(payload.confirmIn + 0.3, "confirm", { version = payload.version })
+			end
 		end
 	end
 end
